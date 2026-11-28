@@ -67,20 +67,9 @@ class YearInReviewViewModel(
 
         // Whether Year-in-Review should be accessible at all.
         // (different from the user enabling/disabling it in Settings.)
-        val isAccessible get(): Boolean {
-            return YearInReviewAvailability(YIR_YEAR).isAvailable(
-                remoteConfig = RemoteConfig.config,
-                countryCode = GeoUtil.geoIPCountry,
-                developerOverride = Prefs.isShowDeveloperSettingsEnabled
-            )
-        }
+        val isAccessible get() = false
 
-        val canShowEntryPoint get() = YearInReviewPlayground.canShowEntryPoint ?: YearInReviewAvailability(YIR_YEAR).canShowEntryPoint(
-            remoteConfig = RemoteConfig.config,
-            countryCode = GeoUtil.geoIPCountry,
-            isEnabled = Prefs.isYearInReviewEnabled,
-            developerOverride = Prefs.isShowDeveloperSettingsEnabled
-        )
+        val canShowEntryPoint get() = false
 
         var currentCampaignId: String? = null
 

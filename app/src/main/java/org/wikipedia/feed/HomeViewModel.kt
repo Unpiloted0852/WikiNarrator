@@ -92,7 +92,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.Locale
 
-enum class HomeTab { COMMUNITY, FOR_YOU }
+enum class HomeTab { COMMUNITY }
 private const val MAX_STOP_TIMEOUT_MILLIS = 5000L
 private const val MAX_DISCOVER_ARTICLE_CARDS = 4
 private const val PLACES_ARTICLES_REQUEST_LIMIT = 10
@@ -233,9 +233,7 @@ class HomeViewModel : ViewModel() {
     private val _wikiSite = MutableStateFlow(WikiSite.forLanguageCode(Prefs.homeLanguageCode))
     val wikiSite = _wikiSite.asStateFlow()
 
-    private val _selectedTab = MutableStateFlow(
-        if (Prefs.homePreferenceSelection == HomePreferenceType.PERSONALIZED) HomeTab.FOR_YOU else HomeTab.COMMUNITY
-    )
+    private val _selectedTab = MutableStateFlow(HomeTab.COMMUNITY)
     val selectedTab = _selectedTab.asStateFlow()
 
     private val _communityState = MutableStateFlow(CommunityContentState())
@@ -479,13 +477,6 @@ class HomeViewModel : ViewModel() {
                     refreshCommunityContent()
                 } else if (_communityState.value.cards.isEmpty() && !_communityState.value.isInitialLoading) {
                     loadCommunityContent()
-                }
-            }
-            HomeTab.FOR_YOU -> {
-                if (_forYouState.value.wikiSite != site) {
-                    refreshForYouContent()
-                } else if (_forYouState.value.modules.isEmpty() && !_forYouState.value.isInitialLoading) {
-                    loadForYouContent()
                 }
             }
         }

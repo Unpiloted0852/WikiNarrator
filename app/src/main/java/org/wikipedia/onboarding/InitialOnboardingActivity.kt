@@ -20,7 +20,6 @@ import org.wikipedia.WikipediaApp
 import org.wikipedia.activity.BaseActivity
 import org.wikipedia.analytics.testkitchen.TestKitchenAdapter
 import org.wikipedia.compose.theme.BaseTheme
-import org.wikipedia.feed.personalization.PersonalizationActivity
 import org.wikipedia.language.AppLanguageState
 import org.wikipedia.settings.Prefs
 import org.wikipedia.settings.languages.WikipediaLanguagesActivity
@@ -68,7 +67,6 @@ class InitialOnboardingActivity : BaseActivity() {
                     onFinish = {
                         Prefs.isInitialOnboardingEnabled = false
                         Prefs.isExploreFeedUpdatePromptShown = true
-                        startActivity(PersonalizationActivity.newIntent(this))
                         finish()
                     }
                 )

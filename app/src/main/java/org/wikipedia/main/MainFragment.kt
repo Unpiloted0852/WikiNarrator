@@ -129,7 +129,7 @@ class MainFragment : Fragment(), BackPressedHandler, MenuProvider, HistoryFragme
         if (result.resultCode == Activity.RESULT_OK) {
             binding.root.post {
                 if (isAdded) {
-                    onNavigateTo(NavTab.EDITS)
+                    onNavigateTo(NavTab.HOME)
                 }
             }
         }
@@ -165,7 +165,7 @@ class MainFragment : Fragment(), BackPressedHandler, MenuProvider, HistoryFragme
                             maybeShowImportReadingListsNewInstallDialog()
                         }
                         is NewRecommendedReadingListEvent -> {
-                            binding.mainNavTabLayout.setOverlayDot(NavTab.READING_LISTS, Prefs.isRecommendedReadingListEnabled && Prefs.isNewRecommendedReadingListGenerated)
+                            binding.mainNavTabLayout.setOverlayDot(NavTab.READING_LISTS, false)
                         }
                     }
                 }
@@ -180,20 +180,9 @@ class MainFragment : Fragment(), BackPressedHandler, MenuProvider, HistoryFragme
             it.textAlignment = View.TEXT_ALIGNMENT_CENTER
         }
         val shouldShowRedDotForRecommendedReadingList = (!Prefs.isRecommendedReadingListOnboardingShown) || (Prefs.isRecommendedReadingListEnabled && Prefs.isNewRecommendedReadingListGenerated)
-        binding.mainNavTabLayout.setOverlayDot(NavTab.READING_LISTS, shouldShowRedDotForRecommendedReadingList)
+        binding.mainNavTabLayout.setOverlayDot(NavTab.READING_LISTS, false)
         binding.mainNavTabLayout.setOnItemSelectedListener { item ->
             navTabBackStack.clear()
-            if (item.order == NavTab.EDITS.code()) {
-                binding.mainNavTabLayout.setOverlayDot(NavTab.EDITS, false)
-                if (YearInReviewViewModel.canShowEntryPoint) {
-                    Prefs.yearInReviewActivityTabDotSeenYear = YearInReviewViewModel.YIR_YEAR
-                }
-
-                if (!Prefs.isActivityTabOnboardingShown) {
-                    activityTabOnboardingLauncher.launch(ActivityTabOnboardingActivity.newIntent(requireContext()))
-                    return@setOnItemSelectedListener false
-                }
-            }
             if (item.order == NavTab.MORE.code()) {
                 ExclusiveBottomSheetPresenter.show(childFragmentManager, MenuNavTabDialog.newInstance())
                 return@setOnItemSelectedListener false
@@ -211,7 +200,6 @@ class MainFragment : Fragment(), BackPressedHandler, MenuProvider, HistoryFragme
             true
         }
 
-        maybeShowFeedNewModulesTooltip()
         Prefs.incrementExploreFeedVisitCount()
 
         notificationButtonView = NotificationButtonView(requireActivity())
@@ -232,7 +220,6 @@ class MainFragment : Fragment(), BackPressedHandler, MenuProvider, HistoryFragme
         downloadReceiver.register(requireContext(), downloadReceiverCallback)
         // reset the last-page-viewed timer
         Prefs.pageLastShown = 0
-        binding.mainNavTabLayout.setOverlayDot(NavTab.EDITS, !Prefs.isActivityTabOnboardingShown || shouldShowYearInReviewDot)
     }
 
     override fun onDestroyView() {
@@ -369,7 +356,7 @@ class MainFragment : Fragment(), BackPressedHandler, MenuProvider, HistoryFragme
                         intent.getIntExtra(Constants.INTENT_EXTRA_GO_TO_MAIN_TAB, NavTab.HOME.code()) == NavTab.HOME.code())) {
             onNavigateTo(NavTab.of(intent.getIntExtra(Constants.INTENT_EXTRA_GO_TO_MAIN_TAB, NavTab.HOME.code())))
         } else if (intent.hasExtra(Constants.INTENT_EXTRA_GO_TO_SE_TAB)) {
-            onNavigateTo(NavTab.of(intent.getIntExtra(Constants.INTENT_EXTRA_GO_TO_SE_TAB, NavTab.EDITS.code())))
+            onNavigateTo(NavTab.of(intent.getIntExtra(Constants.INTENT_EXTRA_GO_TO_SE_TAB, NavTab.HOME.code())))
         } else if (intent.hasExtra(Constants.INTENT_EXTRA_PREVIEW_SAVED_READING_LISTS)) {
             onNavigateTo(NavTab.READING_LISTS)
         } else if (lastPageViewedWithin(1) && !intent.hasExtra(Constants.INTENT_RETURN_TO_MAIN) && WikipediaApp.instance.tabCount > 0) {
@@ -606,11 +593,7 @@ class MainFragment : Fragment(), BackPressedHandler, MenuProvider, HistoryFragme
     }
 
     override fun onNavigateTo(navTab: NavTab) {
-        val lastNavTab = NavTab.entries.find { binding.mainNavTabLayout.selectedItemId == binding.mainNavTabLayout.menu[it.code()].itemId }
         binding.mainNavTabLayout.selectedItemId = binding.mainNavTabLayout.menu[navTab.code()].itemId
-        if (lastNavTab == NavTab.EDITS && navTab != NavTab.EDITS) {
-            navTabBackStack.add(NavTab.EDITS)
-        }
     }
 
     companion object {

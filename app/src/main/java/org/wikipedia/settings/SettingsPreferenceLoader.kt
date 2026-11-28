@@ -30,12 +30,27 @@ import org.wikipedia.settings.homefeed.HomeFeedSettingsActivity
 import org.wikipedia.settings.languages.WikipediaLanguagesActivity
 import org.wikipedia.theme.ThemeFittingRoomActivity
 import org.wikipedia.util.FeedbackUtil
+import androidx.lifecycle.lifecycleScope
+import org.wikipedia.update.AppUpdater
+import androidx.preference.PreferenceCategory
 import org.wikipedia.yearinreview.data.PrefsYearInReviewStore
 import org.wikipedia.yearinreview.presentation.YearInReviewViewModel
 
 internal class SettingsPreferenceLoader(fragment: PreferenceFragmentCompat) : BasePreferenceLoader(fragment) {
     override fun loadPreferences() {
         loadPreferences(R.xml.preferences)
+        if (AppUpdater.isEnabled) {
+            val updates = PreferenceCategory(activity).apply { title = activity.getString(R.string.app_update_settings_heading) }
+            fragment.preferenceScreen.addPreference(updates)
+            updates.addPreference(Preference(activity).apply {
+                title = activity.getString(R.string.app_update_check_now)
+                summary = activity.getString(R.string.app_update_current_version, BuildConfig.VERSION_NAME)
+                setOnPreferenceClickListener {
+                    AppUpdater.checkNow(activity, this@SettingsPreferenceLoader.fragment.viewLifecycleOwner.lifecycleScope)
+                    true
+                }
+            })
+        }
         if (RemoteConfig.config.disableReadingListSync) {
             findPreference(R.string.preference_category_sync).isVisible = false
             findPreference(R.string.preference_key_sync_reading_lists).isVisible = false
@@ -123,6 +138,7 @@ internal class SettingsPreferenceLoader(fragment: PreferenceFragmentCompat) : Ba
                 )
                 true
         }
+        findPreference(R.string.preference_category_recommended_reading_list).isVisible = false
         findPreference(R.string.preference_key_recommended_reading_list_enabled).onPreferenceClickListener = Preference.OnPreferenceClickListener {
             RecommendedReadingListEvent.submit("discover_click", "global_settings")
             if (Prefs.recommendedReadingListInterests.isEmpty() &&

@@ -854,7 +854,7 @@ object Prefs {
         set(value) = PrefsIoUtil.setString(R.string.preference_key_yir_playground_entry_point, JsonUtil.encodeToString(value))
 
     var isRecommendedReadingListEnabled
-        get() = PrefsIoUtil.getBoolean(R.string.preference_key_recommended_reading_list_enabled, false)
+        get() = false
         set(value) = PrefsIoUtil.setBoolean(R.string.preference_key_recommended_reading_list_enabled, value)
     var recommendedReadingListArticlesNumber
         get() = PrefsIoUtil.getInt(R.string.preference_key_recommended_reading_list_articles_number, 5)
@@ -888,7 +888,7 @@ object Prefs {
         set(types) = PrefsIoUtil.setString(R.string.preference_key_recommended_reading_list_titles_with_offset, JsonUtil.encodeToString(types))
 
     var isRecommendedReadingListOnboardingShown
-        get() = PrefsIoUtil.getBoolean(R.string.preference_key_recommended_reading_list_onboarding_shown, false)
+        get() = true
         set(value) = PrefsIoUtil.setBoolean(R.string.preference_key_recommended_reading_list_onboarding_shown, value)
 
     var isNewRecommendedReadingListGenerated

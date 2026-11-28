@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="narration_channel_name" translatable="false">Article narration</string>
+    <string name="narration_play_article" translatable="false">Read this article aloud</string>
+    <string name="narration_play" translatable="false">Play</string>
+    <string name="narration_pause" translatable="false">Pause</string>
+    <string name="narration_stop" translatable="false">Stop narration</string>
+    <string name="narration_next_section" translatable="false">Next section</string>
+    <string name="narration_previous_section" translatable="false">Previous section</string>
+    <string name="narration_preparing" translatable="false">Warming up the voice…</string>
+    <string name="narration_speed_format" translatable="false">%.2gx</string>
+    <string name="narration_failed" translatable="false">Couldn\'t read this article aloud.</string>
+    <string name="narration_voice_format" translatable="false">Voice: %s</string>
+    <string name="app_update_settings_heading" translatable="false">Updates</string>
+    <string name="app_update_check_now" translatable="false">Check for updates</string>
+    <string name="app_update_current_version" translatable="false">Version %s</string>
+    <string name="app_update_checking" translatable="false">Checking for updates…</string>
+    <string name="app_update_unreachable" translatable="false">Couldn\'t reach GitHub to check for updates.</string>
+    <string name="app_update_current" translatable="false">You\'re up to date (version %s).</string>
+    <string name="app_update_available" translatable="false">Update available: version %s</string>
+    <string name="app_update_message" translatable="false">You have version %1$s.\n\n%2$s</string>
+    <string name="app_update_install" translatable="false">Update</string>
+    <string name="app_update_later" translatable="false">Later</string>
+    <string name="app_update_skip" translatable="false">Skip this version</string>
+    <string name="app_update_allow_installs" translatable="false">Allow WikiNarrator to install updates, then tap Update again.</string>
+    <string name="app_update_downloading" translatable="false">Downloading version %s…</string>
+    <string name="app_update_failed" translatable="false">Update not installed: %s</string>
+</resources>

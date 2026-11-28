@@ -286,15 +286,6 @@ class PageFragmentLoadState(private var model: PageViewModel,
                 }
                 model.curEntry = entry
 
-                MainScope().launch {
-                    // Insert and/or update this history entry in the DB
-                    AppDatabase.instance.historyEntryDao().upsert(entry).run {
-                        model.curEntry?.id = this
-                    }
-
-                    // Update metadata in the DB
-                    AppDatabase.instance.pageImagesDao().upsertForMetadata(entry, title.thumbUrl, title.description, pageSummary?.coordinates?.latitude, pageSummary?.coordinates?.longitude)
-                }
 
                 // And finally, count this as a page view.
                 WikipediaApp.instance.appSessionEvent.pageViewed(entry)

@@ -369,12 +369,6 @@ class SearchFragment : Fragment(), SearchResultCallback, RecentSearchesFragment.
     }
 
     private fun addRecentSearch(title: String?) {
-        if (!title.isNullOrBlank()) {
-            lifecycleScope.launch(CoroutineExceptionHandler { _, throwable -> throwable.printStackTrace() }) {
-                AppDatabase.instance.recentSearchDao().insertRecentSearch(RecentSearch(text = title))
-                recentSearchesFragment.updateList()
-            }
-        }
     }
 
     override fun onLanguageTabSelected(selectedLanguageCode: String) {

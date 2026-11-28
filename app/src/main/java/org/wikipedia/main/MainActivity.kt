@@ -17,7 +17,9 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
 import org.wikipedia.Constants
+import org.wikipedia.update.AppUpdater
 import org.wikipedia.R
 import org.wikipedia.WikipediaApp
 import org.wikipedia.activity.SingleFragmentActivity
@@ -49,9 +51,8 @@ class MainActivity : SingleFragmentActivity<MainFragment>(), MainFragment.Callba
     private val onboardingLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val fragment = fragment.currentFragment
         if (fragment is HomeFragment) {
-            val tab = if (Prefs.homePreferenceSelection == HomePreferenceType.PERSONALIZED) HomeTab.FOR_YOU else HomeTab.COMMUNITY
             fragment.updateLanguage(Prefs.homeLanguageCode)
-            fragment.selectTab(tab)
+            fragment.selectTab(HomeTab.COMMUNITY)
         }
     }
 
@@ -100,6 +101,7 @@ class MainActivity : SingleFragmentActivity<MainFragment>(), MainFragment.Callba
     override fun onResume() {
         super.onResume()
         invalidateOptionsMenu()
+        AppUpdater.checkInBackground(this, lifecycleScope)
     }
 
     override fun createFragment(): MainFragment {
@@ -113,21 +115,11 @@ class MainActivity : SingleFragmentActivity<MainFragment>(), MainFragment.Callba
             binding.mainToolbar.title = ""
             controlNavTabInFragment = false
 
-            applyNavBarTheme(if ((fragment.currentFragment as? HomeFragment)?.getCurrentTab() == HomeTab.FOR_YOU) Theme.BLACK else WikipediaApp.instance.currentTheme)
+            applyNavBarTheme(WikipediaApp.instance.currentTheme)
         } else {
             if (tab == NavTab.SEARCH && Prefs.showSearchTabTooltip) {
                 FeedbackUtil.showTooltip(this, fragment.binding.mainNavTabLayout.findViewById(NavTab.SEARCH.id), getString(R.string.search_tab_tooltip), aboveOrBelow = true, autoDismiss = false)
                 Prefs.showSearchTabTooltip = false
-            }
-            if (tab == NavTab.EDITS) {
-                ImageRecommendationsEvent.logImpression("suggested_edit_dialog")
-                PatrollerExperienceEvent.logImpression("suggested_edits_dialog")
-
-                if (ReadingChallengeWidgetRepository.shouldShowWidgetInstallDialog()) {
-                    ExclusiveBottomSheetPresenter.show(supportFragmentManager,
-                        ReadingChallengeInstallWidgetDialog()
-                    )
-                }
             }
             binding.mainToolbarWordmark.visibility = View.GONE
             binding.mainToolbar.setTitle(tab.text)

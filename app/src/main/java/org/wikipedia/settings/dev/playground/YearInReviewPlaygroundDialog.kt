@@ -121,7 +121,7 @@ class YearInReviewPlaygroundDialog : ExtendedBottomSheetDialogFragment(startExpa
                             startActivity(MainActivity.newIntent(requireContext())
                                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                                 .putExtra(Constants.INTENT_RETURN_TO_MAIN, true)
-                                .putExtra(Constants.INTENT_EXTRA_GO_TO_MAIN_TAB, NavTab.EDITS.code()))
+                                .putExtra(Constants.INTENT_EXTRA_GO_TO_MAIN_TAB, NavTab.HOME.code()))
                         },
                         onLaunchClick = { startActivity(YearInReviewActivity.newIntent(requireContext())) },
                         onBackClick = { dismiss() }

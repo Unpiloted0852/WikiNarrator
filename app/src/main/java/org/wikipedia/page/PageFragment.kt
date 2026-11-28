@@ -31,6 +31,7 @@ import androidx.core.widget.TextViewCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout.OnRefreshListener
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -79,6 +80,22 @@ import org.wikipedia.donate.donationreminder.DonationReminderHelper
 import org.wikipedia.edit.EditHandler
 import org.wikipedia.gallery.GalleryActivity
 import org.wikipedia.history.HistoryEntry
+import org.wikipedia.narration.NarrationControls
+import org.wikipedia.narration.NarrationHighlighter
+import org.wikipedia.narration.NarrationPlayer
+import org.wikipedia.narration.NarrationService
+import org.wikipedia.compose.theme.BaseTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.wikipedia.util.StringUtil
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import org.json.JSONArray
 import org.wikipedia.json.JsonUtil
 import org.wikipedia.login.LoginActivity
 import org.wikipedia.main.MainActivity
@@ -165,6 +182,7 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
     private val pageActionItemCallback = PageActionItemCallback()
 
     private lateinit var bridge: CommunicationBridge
+    private var narratableTitle by mutableStateOf<PageTitle?>(null)
     private lateinit var leadImagesHandler: LeadImagesHandler
     private lateinit var pageFragmentLoadState: PageFragmentLoadState
     private lateinit var bottomBarHideHandler: ViewHideHandler
@@ -212,6 +230,7 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
         val swipeOffset = DimenUtil.getContentTopOffsetPx(requireActivity()) + REFRESH_SPINNER_ADDITIONAL_OFFSET
         binding.pageRefreshContainer.setProgressViewOffset(false, -swipeOffset, swipeOffset)
         binding.pageActionsTabLayout.callback = pageActionItemCallback
+        setUpNarrationControls()
         savedInstanceState?.let {
             scrolledUpForThemeChange = it.getBoolean(ARG_THEME_CHANGE_SCROLLED, false)
         }
@@ -220,6 +239,7 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        observeNarrationCues()
         callback()?.onPageInitWebView(webView)
         updateFontSize()
 
@@ -438,6 +458,7 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
                                 }
                             }
                         }
+                        narratableTitle = model.title
                         callback()?.onPageLoadComplete()
                     }
                 }
@@ -601,6 +622,57 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
         }
     }
 
+    private fun setUpNarrationControls() {
+        binding.pageNarrationControls.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        binding.pageNarrationControls.setContent {
+            val narrationState by NarrationPlayer.state.collectAsState()
+            BaseTheme {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomEnd) {
+                    if (narratableTitle?.wikiSite?.languageCode == "en") {
+                        NarrationControls(
+                            state = narrationState,
+                            articleKey = narratableTitle?.prefixedText,
+                            onPlay = ::startNarration,
+                            onTogglePause = NarrationPlayer::togglePause,
+                            onPrevious = { NarrationPlayer.skipSection(-1) },
+                            onNext = { NarrationPlayer.skipSection(1) },
+                            onCycleSpeed = NarrationPlayer::cycleSpeed,
+                            onStop = NarrationPlayer::stop,
+                            onCycleVoice = NarrationPlayer::cycleVoice
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun observeNarrationCues() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                NarrationPlayer.cue.collect { cue ->
+                    if (cue == null || NarrationPlayer.state.value.articleKey == model.title?.prefixedText) {
+                        bridge.evaluateImmediate(NarrationHighlighter.highlightScript(cue), null)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startNarration() {
+        val title = model.title ?: return
+        narratableTitle = title
+        bridge.evaluateImmediate(NarrationHighlighter.TAG_BLOCKS_AND_READ_HTML) { serializedHtml ->
+            if (!isAdded || serializedHtml.isNullOrEmpty() || serializedHtml == "null") {
+                FeedbackUtil.showMessage(requireActivity(), R.string.narration_failed)
+                return@evaluateImmediate
+            }
+            // evaluateJavascript hands back the result as a JSON string literal.
+            val html = JSONArray("[$serializedHtml]").getString(0)
+            NarrationPlayer.start(requireContext(), title.prefixedText, title.displayText.let { StringUtil.fromHtml(it).toString() }, html)
+            NarrationService.start(requireContext())
+        }
+    }
+
     private fun trimTabCount() {
         while (app.tabList.size > Constants.MAX_TABS) {
             app.tabList.removeAt(0)
@@ -609,10 +681,6 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
 
     private fun addTimeSpentReading(timeSpentSec: Int) {
         model.curEntry?.let {
-            MainScope().launch(CoroutineExceptionHandler { _, throwable -> L.e(throwable) }) {
-                AppDatabase.instance.pageImagesDao().upsertForTimeSpent(it, timeSpentSec)
-            }
-
             // Update the article visit for Donation Reminder
             DonationReminderHelper.increaseArticleVisitCount(timeSpentSec)
         }
@@ -778,6 +846,7 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
             }
             bridge.onPcsReady()
             articleInteractionEvent?.logLoaded()
+            narratableTitle = model.title
             callback()?.onPageLoadComplete()
 
             JsonUtil.decodeFromElement<PageMetadata>(payload)?.let { metadata ->
@@ -1060,6 +1129,7 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
         model.forceNetwork = isRefresh
         webView.visibility = View.VISIBLE
         binding.pageActionsTabLayout.visibility = View.VISIBLE
+        narratableTitle = model.title
         binding.pageActionsTabLayout.enableAllTabs()
         updateProgressBar(true)
         pageRefreshed = isRefresh

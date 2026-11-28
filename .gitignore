@@ -47,3 +47,12 @@ device*.png
 
 # Log Files
 *.log
+
+# On-device narration voice (fetch with scripts/fetch_narration_model.sh)
+app/src/main/assets/narration/
+app/libs/sherpa-onnx-*.aar
+narration-sample-*.m4a
+dist/
+voice-samples/
+app/src/main/assets/narration_phonon/
+app/src/narrator/jniLibs/

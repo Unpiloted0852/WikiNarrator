@@ -1,0 +1,33 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application>
+        <receiver
+            android:name="org.wikipedia.update.AppUpdater$InstallReceiver"
+            android:exported="false" />
+
+        <meta-data
+            android:name="@string/preference_key_app_channel"
+            android:value="WikiNarrator"
+            tools:replace="android:value" />
+
+        <meta-data android:name="com.google.android.gms.wallet.api.enabled"
+            tools:node="remove"/>
+
+        <service
+            android:name=".push.WikipediaFirebaseMessagingService"
+            tools:node="remove"/>
+
+        <activity
+            android:name=".donate.GooglePayActivity"
+            tools:node="remove"/>
+
+        <receiver
+            android:name="org.wikipedia.widgets.readingchallenge.ReadingChallengeWidgetReceiver"
+            tools:node="remove" />
+
+    </application>
+
+</manifest>

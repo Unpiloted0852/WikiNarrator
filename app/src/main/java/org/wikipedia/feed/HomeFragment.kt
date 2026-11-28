@@ -102,8 +102,7 @@ class HomeFragment : Fragment(), LinkPreviewDialog.LoadPageCallback {
 
     private val personalizationResultLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         if (it.resultCode == RESULT_OK) {
-            val tab = if (Prefs.homePreferenceSelection == HomePreferenceType.PERSONALIZED) HomeTab.FOR_YOU else HomeTab.COMMUNITY
-            selectTab(tab)
+            selectTab(HomeTab.COMMUNITY)
         }
     }
 
@@ -117,19 +116,7 @@ class HomeFragment : Fragment(), LinkPreviewDialog.LoadPageCallback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.CREATED) {
-                viewModel.forYouNetworkLatency.collectLatest {
-                    if (it > 0) {
-                        instrument.submitInteraction("timing", actionSource = "for_you_latency", actionContext = mapOf("latency" to it))
-                    }
-                }
-            }
-        }
 
-        if (savedInstanceState == null) {
-            maybeShowExploreFeedUpdatePrompt()
-        }
     }
 
     override fun onCreateView(
@@ -143,18 +130,15 @@ class HomeFragment : Fragment(), LinkPreviewDialog.LoadPageCallback {
                 val wikiSite by viewModel.wikiSite.collectAsState()
                 val tabsState by viewModel.tabsState.collectAsState()
                 val notificationState by viewModel.unreadCount.collectAsState()
-                val forYouContentState by viewModel.forYouState.collectAsState()
                 val communityContentState by viewModel.communityState.collectAsState()
-                var swipeToExplorePromptShown by remember { mutableStateOf(Prefs.isHomeSwipeToExplorePromptShown) }
-                var showReadAloudSurveyDialog by remember { mutableStateOf(false) }
 
-                BaseTheme(currentTheme = if (selectedTab == HomeTab.FOR_YOU) Theme.BLACK else WikipediaApp.instance.currentTheme) {
+                BaseTheme(currentTheme = WikipediaApp.instance.currentTheme) {
                     HomeScreen(
                         wikiSite = wikiSite,
                         languageState = WikipediaApp.instance.languageState,
                         selectedTab = selectedTab,
                         communityContentState = communityContentState,
-                        forYouContentState = forYouContentState,
+                        forYouContentState = ForYouContentState(),
                         overflowMenuState = pageOverflowMenuViewModel.pageOverflowMenuState,
                         savedInReadingListTitles = viewModel.savedInReadingListTitles.collectAsState().value,
                         resolveForYouSavedState = { title ->
@@ -163,43 +147,9 @@ class HomeFragment : Fragment(), LinkPreviewDialog.LoadPageCallback {
                         tabsState = tabsState,
                         notificationBellState = notificationState,
                         onAction = {
-                            if (it is HomeAction.ReadAloudShowSurvey) {
-                                showReadAloudSurveyDialog = true
-                            } else {
-                                handleHomeAction(it, wikiSite, selectedTab)
-                            }
+                            handleHomeAction(it, wikiSite, selectedTab)
                         }
                     )
-
-                    if (selectedTab == HomeTab.FOR_YOU && !swipeToExplorePromptShown && forYouContentState.modules.isNotEmpty()) {
-                        val dismissSwipePrompt = {
-                            swipeToExplorePromptShown = true
-                            Prefs.isHomeSwipeToExplorePromptShown = true
-                        }
-                        WikipediaAlertDialog(
-                            title = stringResource(R.string.explore_feed_swipe_to_explore_prompt_title),
-                            titleModifier = Modifier.fillMaxWidth(),
-                            message = stringResource(R.string.explore_feed_swipe_to_explore_prompt_message),
-                            image = {
-                                Image(
-                                    painter = painterResource(R.drawable.swipe_gesture_illustration),
-                                    contentDescription = null,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            },
-                            confirmButtonText = stringResource(R.string.onboarding_got_it),
-                            onDismissRequest = dismissSwipePrompt,
-                            onConfirmButtonClick = dismissSwipePrompt
-                        )
-                    }
-
-                    if (showReadAloudSurveyDialog) {
-                        ReadAloudSurveyDialog(onDismissRequest = { showReadAloudSurveyDialog = false }, instrument)
-                    } else {
-                        if (ReadAloudSurveyDialog.shouldShow(byDate = true)) {
-                            showReadAloudSurveyDialog = true
-                        }
-                    }
                 }
             }
         }
@@ -216,7 +166,6 @@ class HomeFragment : Fragment(), LinkPreviewDialog.LoadPageCallback {
         instrument.stopFunnel()
         instrument.startFunnel("home_feed")
         refreshNotification()
-        maybeShowSurveyDialog()
     }
 
     fun getCurrentTab(): HomeTab {
@@ -416,10 +365,7 @@ class HomeFragment : Fragment(), LinkPreviewDialog.LoadPageCallback {
                 instrument.submitInteraction("click", actionSource = "feed_empty", elementId = "customize_feed")
                 val intent = HomeFeedSettingsActivity.newIntent(
                     context = requireContext(),
-                    startDestination = when (selectedTab) {
-                        HomeTab.COMMUNITY -> HomeFeedSettingsStartDestination.COMMUNITY_MODULES
-                        HomeTab.FOR_YOU -> HomeFeedSettingsStartDestination.FOR_YOU_MODULES
-                    }
+                    startDestination = HomeFeedSettingsStartDestination.COMMUNITY_MODULES
                 )
                 requireActivity().startActivity(intent)
             }

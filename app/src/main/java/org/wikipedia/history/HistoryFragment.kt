@@ -139,7 +139,7 @@ class HistoryFragment : Fragment(), BackPressedHandler {
     private fun updateEmptyState(searchQuery: String?) {
         if (searchQuery.isNullOrEmpty()) {
             binding.searchEmptyView.visibility = View.GONE
-            binding.historyEmptyContainer.visibility = if (adapter.isEmpty) View.VISIBLE else View.GONE
+            binding.historyEmptyContainer.visibility = View.GONE
         } else {
             binding.searchEmptyView.visibility = if (adapter.isEmpty) View.VISIBLE else View.GONE
             binding.historyEmptyContainer.visibility = View.GONE
@@ -267,6 +267,7 @@ class HistoryFragment : Fragment(), BackPressedHandler {
             val voiceSearchButton = itemView.findViewById<View>(R.id.voice_search_button)
             historyFilterButton = itemView.findViewById(R.id.history_filter)
             clearHistoryButton = itemView.findViewById(R.id.history_delete)
+            (itemView.findViewById<View>(R.id.history_title).parent as View).visibility = View.GONE
             searchCardView.setOnClickListener { (requireParentFragment() as MainFragment).openSearchActivity(Constants.InvokeSource.NAV_MENU, null, it) }
             voiceSearchButton.isVisible = WikipediaApp.instance.voiceRecognitionAvailable
             voiceSearchButton.setOnClickListener { (requireParentFragment() as MainFragment).onFeedVoiceSearchRequested() }

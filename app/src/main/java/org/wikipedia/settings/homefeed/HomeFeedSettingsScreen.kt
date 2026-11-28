@@ -47,12 +47,6 @@ fun HomeFeedSettingsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(34.dp)
         ) {
-            SettingsRow(
-                title = stringResource(R.string.home_feed_settings_default_view_title),
-                subtitle = stringResource(R.string.home_feed_settings_default_view_subtitle),
-                onClick = onDefaultFeedViewClick
-            )
-
             SettingsSection(
                 title = stringResource(R.string.explore_feed_community_tab_label)
             ) {
@@ -63,20 +57,6 @@ fun HomeFeedSettingsScreen(
                 )
             }
 
-            SettingsSection(
-                title = stringResource(R.string.explore_feed_for_you_tab_label)
-            ) {
-                SettingsRow(
-                    title = stringResource(R.string.home_feed_settings_modules_title),
-                    subtitle = stringResource(R.string.home_feed_settings_for_you_subtitle),
-                    onClick = onForYouModulesClick
-                )
-                SettingsRow(
-                    title = stringResource(R.string.home_feed_settings_whats_driving_title),
-                    subtitle = stringResource(R.string.home_feed_settings_whats_driving_subtitle),
-                    onClick = onFeedConfigurationClick
-                )
-            }
         }
     }
 }
