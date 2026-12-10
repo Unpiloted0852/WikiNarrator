@@ -18,7 +18,7 @@ read any English article aloud in a natural voice that runs entirely on your pho
 - **On-device voices.** Two neural voices are built in: Phonon (the default) and Supertonic. Switch
   between them from the player. Narration needs no internet connection and no account, and the text
   being read never leaves your phone.
-- **Listen offline.** Save articles to a reading list and choose to keep them offline, then open
+- **Listen offline.** Articles you save to a reading list are downloaded to your phone. Open
   **Downloads** from the menu to see what's saved, how much space it takes, and to remove articles.
   "Listen to all" reads every downloaded article one after another, with no connection needed.
 - **No reading history.** The articles you read and the searches you make aren't recorded. The "For you" feed,
