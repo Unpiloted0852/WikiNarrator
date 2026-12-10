@@ -25,6 +25,12 @@
     <string name="app_update_allow_installs" translatable="false">Allow WikiNarrator to install updates, then tap Update again.</string>
     <string name="app_update_downloading" translatable="false">Downloading version %s…</string>
     <string name="app_update_failed" translatable="false">Update not installed: %s</string>
+    <string name="app_update_auto_title" translatable="false">Install updates automatically</string>
+    <string name="app_update_auto_summary" translatable="false">Downloads and installs new versions on Wi-Fi when you\'re not listening.</string>
+    <string name="app_update_allow_auto_installs" translatable="false">Allow WikiNarrator to install updates so it can update itself.</string>
+    <string name="app_update_channel_name" translatable="false">App updates</string>
+    <string name="app_update_ready_title" translatable="false">Version %s is ready to install</string>
+    <string name="app_update_ready_text" translatable="false">Tap to finish updating WikiNarrator.</string>
     <string name="downloads_title" translatable="false">Downloads</string>
     <plurals name="downloads_summary" translatable="false">
         <item quantity="one">%1$d article, using %2$s</item>

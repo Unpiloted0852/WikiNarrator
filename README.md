@@ -11,13 +11,16 @@ read any English article aloud in a natural voice that runs entirely on your pho
 - **Listen to any article.** Tap the play button on an English article and WikiNarrator reads it
   aloud, highlighting each word on the page and scrolling to keep it in view. Pause, skip between
   sections, change the speed, or stop from the player, the lock screen or your headphones. It keeps
-  reading with the screen off and alongside other audio.
+  reading with the screen off and alongside other audio. In the car, it plays through Android Auto.
 - **Read like a person would.** Citations, pronunciation keys, infoboxes, tables, captions and
   reference sections are skipped. Dates, numbers, units, abbreviations and Roman numerals are read
   the way people say them.
 - **On-device voices.** Two neural voices are built in: Phonon (the default) and Supertonic. Switch
   between them from the player. Narration needs no internet connection and no account, and the text
   being read never leaves your phone.
+- **Listen offline.** Save articles to a reading list and choose to keep them offline, then open
+  **Downloads** from the menu to see what's saved, how much space it takes, and to remove articles.
+  "Listen to all" reads every downloaded article one after another, with no connection needed.
 - **No reading history.** The articles you read and the searches you make aren't recorded. The "For you" feed,
   the Activity tab, Year in Review and recommended reading lists are gone.
 - **No closed-source Google libraries.** Like the F-Droid edition of the Wikipedia app, WikiNarrator
@@ -32,8 +35,10 @@ Download the latest `WikiNarrator-vX.Y.Z.apk` from
 WikiNarrator needs Android 7 or later on a 64-bit ARM phone with ARMv8.2 support, which includes
 most phones made since 2019.
 
-WikiNarrator checks this repository for new releases when it opens, and offers to install them.
-You can also check from **Settings → Updates**.
+WikiNarrator keeps itself up to date from this repository's releases. About twice a day, on Wi-Fi
+and while nothing is playing, it downloads and installs a new version by itself. Android may ask you
+to tap once to confirm an update, and it shows a notification when it does. You can turn automatic
+updates off, or check right away, from **Settings → Updates**.
 
 ## Build from source
 

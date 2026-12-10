@@ -50,6 +50,17 @@ internal class SettingsPreferenceLoader(fragment: PreferenceFragmentCompat) : Ba
                     true
                 }
             })
+            updates.addPreference(SwitchPreferenceCompat(activity).apply {
+                key = "app_update_auto_install"
+                isPersistent = false
+                title = activity.getString(R.string.app_update_auto_title)
+                summary = activity.getString(R.string.app_update_auto_summary)
+                isChecked = AppUpdater.isAutoInstallEnabled(activity)
+                setOnPreferenceChangeListener { _, newValue ->
+                    AppUpdater.setAutoInstallEnabled(activity, newValue as Boolean)
+                    true
+                }
+            })
         }
         if (RemoteConfig.config.disableReadingListSync) {
             findPreference(R.string.preference_category_sync).isVisible = false

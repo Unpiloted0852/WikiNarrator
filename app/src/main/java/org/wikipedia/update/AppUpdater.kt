@@ -1,17 +1,29 @@
 package org.wikipedia.update
 
+import android.Manifest
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.LifecycleCoroutineScope
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -23,26 +35,38 @@ import org.wikipedia.util.log.L
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
 
 /**
  * Updates from GitHub Releases: compares the latest release tag (vX.Y.Z) with this build and, when
  * it's newer, offers to download the attached APK and hand it to Android's package installer.
  * Builds without a release repository (every flavor but WikiNarrator) never check.
+ *
+ * With automatic updates on (the default), [AppUpdateWorker] also checks about twice a day in the
+ * background and installs a new version by itself on Wi-Fi, never while narration is playing.
  */
 object AppUpdater {
     private const val PREFS_NAME = "app_updater"
     private const val PREF_LAST_CHECK = "last_check"
     private const val PREF_SKIPPED = "skipped_version"
     private const val CHECK_INTERVAL_MILLIS = 6 * 60 * 60 * 1000L
+    private const val PREF_AUTO_INSTALL = "auto_install"
     private const val DOWNLOAD_ATTEMPTS = 3
+    private const val WORK_NAME = "app_auto_update"
+    private const val WORK_INTERVAL_HOURS = 12L
+    private const val CHANNEL_ID = "app_updates"
+    private const val NOTIFICATION_ID = 7301
+    private const val EXTRA_BACKGROUND = "background"
+    private const val EXTRA_VERSION = "version"
 
     val isEnabled get() = BuildConfig.UPDATE_REPO.isNotEmpty()
 
-    private class Release(val version: String, val notes: String, val apkUrl: String, val apkSize: Long)
+    internal class Release(val version: String, val notes: String, val apkUrl: String, val apkSize: Long)
 
     /** Runs when the app opens, at most every few hours, and says nothing unless there's an update. */
     fun checkInBackground(activity: Activity, scope: LifecycleCoroutineScope) {
         if (!isEnabled) return
+        scheduleAutoUpdates(activity)
         val prefs = activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (System.currentTimeMillis() - prefs.getLong(PREF_LAST_CHECK, 0) < CHECK_INTERVAL_MILLIS) return
         prefs.edit { putLong(PREF_LAST_CHECK, System.currentTimeMillis()) }
@@ -69,6 +93,43 @@ object AppUpdater {
             }
         }
     }
+
+    fun isAutoInstallEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(PREF_AUTO_INSTALL, true)
+
+    /** The "Install updates automatically" setting. Turning it on asks for permission to install, if needed. */
+    fun setAutoInstallEnabled(activity: Activity, enabled: Boolean) {
+        activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit { putBoolean(PREF_AUTO_INSTALL, enabled) }
+        scheduleAutoUpdates(activity)
+        if (enabled && !activity.packageManager.canRequestPackageInstalls()) {
+            Toast.makeText(activity, R.string.app_update_allow_auto_installs, Toast.LENGTH_LONG).show()
+            activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${activity.packageName}".toUri()))
+        }
+    }
+
+    /** Starts or stops the periodic background check to match the setting. Safe to call often. */
+    fun scheduleAutoUpdates(context: Context) {
+        if (!isEnabled) return
+        val workManager = WorkManager.getInstance(context.applicationContext)
+        if (!isAutoInstallEnabled(context)) {
+            workManager.cancelUniqueWork(WORK_NAME)
+            return
+        }
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.UNMETERED)
+            .setRequiresBatteryNotLow(true)
+            .build()
+        val request = PeriodicWorkRequestBuilder<AppUpdateWorker>(WORK_INTERVAL_HOURS, TimeUnit.HOURS)
+            .setConstraints(constraints)
+            .build()
+        workManager.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+    }
+
+    /** What the background worker should do about [release]. */
+    internal fun shouldAutoInstall(context: Context, release: Release): Boolean =
+        isAutoInstallEnabled(context) &&
+            isNewer(release.version, BuildConfig.VERSION_NAME) &&
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(PREF_SKIPPED, null) != release.version
 
     private fun offer(activity: Activity, release: Release, allowSkip: Boolean) {
         val builder = MaterialAlertDialogBuilder(activity)
@@ -103,7 +164,7 @@ object AppUpdater {
     }
 
     /** Streams the APK straight into an install session; returns what went wrong, if anything. */
-    private fun downloadAndInstall(context: Context, release: Release): String? {
+    internal fun downloadAndInstall(context: Context, release: Release, background: Boolean = false): String? {
         val installer = context.packageManager.packageInstaller
         var lastError: Exception? = null
         // A download can drop on a weak connection, so it gets a few tries.
@@ -132,7 +193,10 @@ object AppUpdater {
                     } finally {
                         connection.disconnect()
                     }
-                    val status = PendingIntent.getBroadcast(context, sessionId, Intent(context, InstallReceiver::class.java),
+                    val result = Intent(context, InstallReceiver::class.java)
+                        .putExtra(EXTRA_BACKGROUND, background)
+                        .putExtra(EXTRA_VERSION, release.version)
+                    val status = PendingIntent.getBroadcast(context, sessionId, result,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
                     session.commit(status.intentSender)
                 }
@@ -147,26 +211,59 @@ object AppUpdater {
         return lastError?.message ?: "unknown error"
     }
 
-    /** Receives the installer's result, and shows Android's confirmation screen when it asks for one. */
+    /**
+     * Receives the installer's result. When Android wants a tap to confirm, it shows the confirmation
+     * screen straight away for an update started from the app, and a notification for a background one,
+     * since apps in the background can't open screens.
+     */
     class InstallReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            val background = intent.getBooleanExtra(EXTRA_BACKGROUND, false)
             when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                     @Suppress("DEPRECATION")
                     val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
-                    context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    if (background) {
+                        notifyConfirmNeeded(context, confirm, intent.getStringExtra(EXTRA_VERSION).orEmpty())
+                    } else {
+                        context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
                 }
                 PackageInstaller.STATUS_SUCCESS -> {}
                 else -> {
                     val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "unknown error"
                     L.w("Update not installed: $message")
-                    Toast.makeText(context, context.getString(R.string.app_update_failed, message), Toast.LENGTH_LONG).show()
+                    if (!background) {
+                        Toast.makeText(context, context.getString(R.string.app_update_failed, message), Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
+
+        private fun notifyConfirmNeeded(context: Context, confirm: Intent, version: String) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                // Without notifications the in-app prompt offers the update next time the app opens.
+                return
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                    NotificationChannel(CHANNEL_ID, context.getString(R.string.app_update_channel_name), NotificationManager.IMPORTANCE_DEFAULT))
+            }
+            val tap = PendingIntent.getActivity(context, NOTIFICATION_ID, confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_download_24px)
+                .setContentTitle(context.getString(R.string.app_update_ready_title, version))
+                .setContentText(context.getString(R.string.app_update_ready_text))
+                .setContentIntent(tap)
+                .setAutoCancel(true)
+                .build()
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, notification)
+        }
     }
 
-    private fun fetchLatest(): Release? = try {
+    internal fun fetchLatest(): Release? = try {
         val connection = URL("https://api.github.com/repos/${BuildConfig.UPDATE_REPO}/releases/latest").openConnection() as HttpURLConnection
         connection.setRequestProperty("Accept", "application/vnd.github+json")
         connection.connectTimeout = 10_000
