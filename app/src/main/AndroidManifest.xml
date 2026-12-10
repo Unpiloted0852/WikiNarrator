@@ -368,6 +368,9 @@
             android:name=".places.PlacesActivity" />
 
         <activity
+            android:name=".downloads.DownloadsActivity" />
+
+        <activity
             android:name=".places.PlacesFilterActivity"/>
 
         <activity

@@ -17,6 +17,7 @@ import org.wikipedia.analytics.eventplatform.PlacesEvent
 import org.wikipedia.analytics.eventplatform.WikiGamesEvent
 import org.wikipedia.auth.AccountUtil
 import org.wikipedia.databinding.ViewMainDrawerBinding
+import org.wikipedia.downloads.DownloadsActivity
 import org.wikipedia.games.GamesHubActivity
 import org.wikipedia.games.WikiGames
 import org.wikipedia.page.ExtendedBottomSheetDialogFragment
@@ -67,6 +68,11 @@ class MenuNavTabDialog : ExtendedBottomSheetDialogFragment() {
         binding.mainDrawerGamesHubContainer.setOnClickListener {
             WikiGamesEvent.submit(action = "games_click", activeInterface = "more_menu")
             requireActivity().startActivity(GamesHubActivity.newIntent(requireActivity()))
+            dismiss()
+        }
+
+        binding.mainDrawerDownloadsContainer.setOnClickListener {
+            requireActivity().startActivity(DownloadsActivity.newIntent(requireActivity()))
             dismiss()
         }
 

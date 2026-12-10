@@ -54,6 +54,9 @@ interface ReadingListPageDao {
     @Query("SELECT * FROM ReadingListPage WHERE status = :status")
     suspend fun getPagesByStatus(status: Long): List<ReadingListPage>
 
+    @Query("SELECT * FROM ReadingListPage WHERE offline = 1 AND status != :excludedStatus ORDER BY mtime DESC")
+    fun observeOfflinePages(excludedStatus: Long): Flow<List<ReadingListPage>>
+
     @Query("SELECT * FROM ReadingListPage WHERE wiki = :wiki AND lang = :lang AND namespace = :ns AND apiTitle = :apiTitle AND listId = :listId AND status != :excludedStatus")
     suspend fun getPageByParams(wiki: WikiSite, lang: String, ns: Namespace,
         apiTitle: String, listId: Long, excludedStatus: Long): ReadingListPage?

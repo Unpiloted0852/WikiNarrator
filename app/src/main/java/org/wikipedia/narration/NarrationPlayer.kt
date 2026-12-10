@@ -83,27 +83,76 @@ object NarrationPlayer {
 
     @Volatile private var paused = false
 
+    /** An article waiting to be read after the current one, with its HTML fetched only when its turn comes. */
+    class QueuedArticle(val key: String, val title: String, val loadHtml: suspend () -> String)
+
+    private val upNext = ArrayDeque<QueuedArticle>()
+
     fun start(context: Context, articleKey: String, title: String, html: String) {
         val appContext = context.applicationContext
         this.appContext = appContext
         scope.launch {
             lifecycleLock.withLock {
-                stopCurrentRun()
-                paused = false
-                _state.value = NarrationState(NarrationStatus.PREPARING, articleKey, title, title, _state.value.speed, savedVoice(appContext))
-                try {
-                    articleHtml = html
-                    script = ArticleScriptBuilder.build(title, html, _state.value.voice.respellsLatin)
-                    positionChunk = 0
-                    val tts = engine ?: createEngine(appContext).also { engine = it }
-                    launchRun(tts)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    L.e(e)
+                upNext.clear()
+                startLocked(appContext, articleKey, title, html)
+            }
+        }
+    }
+
+    /** Reads [articles] one after another, skipping any that can't be loaded. */
+    fun startQueue(context: Context, articles: List<QueuedArticle>) {
+        val appContext = context.applicationContext
+        this.appContext = appContext
+        val first = articles.firstOrNull() ?: return
+        // Set at once, so that the service starting alongside doesn't take the player for idle and stop.
+        _state.value = NarrationState(NarrationStatus.PREPARING, first.key, first.title, first.title, _state.value.speed, savedVoice(appContext))
+        scope.launch {
+            lifecycleLock.withLock {
+                upNext.clear()
+                upNext.addAll(articles)
+                if (!startNextQueuedLocked(appContext)) {
+                    stopLocked()
                     _state.update { it.copy(status = NarrationStatus.ERROR) }
                 }
             }
+        }
+    }
+
+    private suspend fun startNextQueuedLocked(context: Context): Boolean {
+        while (upNext.isNotEmpty()) {
+            val next = upNext.removeFirst()
+            stopCurrentRun()
+            script = null
+            _state.value = NarrationState(NarrationStatus.PREPARING, next.key, next.title, next.title, _state.value.speed, savedVoice(context))
+            val html = try {
+                next.loadHtml()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                L.w("Couldn't load ${next.key} for narration", e)
+                continue
+            }
+            startLocked(context, next.key, next.title, html)
+            return true
+        }
+        return false
+    }
+
+    private suspend fun startLocked(appContext: Context, articleKey: String, title: String, html: String) {
+        stopCurrentRun()
+        paused = false
+        _state.value = NarrationState(NarrationStatus.PREPARING, articleKey, title, title, _state.value.speed, savedVoice(appContext))
+        try {
+            articleHtml = html
+            script = ArticleScriptBuilder.build(title, html, _state.value.voice.respellsLatin)
+            positionChunk = 0
+            val tts = engine ?: createEngine(appContext).also { engine = it }
+            launchRun(tts)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            L.e(e)
+            _state.update { it.copy(status = NarrationStatus.ERROR) }
         }
     }
 
@@ -125,6 +174,11 @@ object NarrationPlayer {
 
     fun skipSection(direction: Int) {
         val current = script ?: return
+        val section = current.chunks.getOrNull(positionChunk)?.sectionIndex ?: 0
+        if (direction > 0 && current.chunks.none { it.sectionIndex > section }) {
+            skipToNextArticle()
+            return
+        }
         restartAt {
             val section = current.chunks.getOrNull(positionChunk)?.sectionIndex ?: 0
             val target = current.chunks.indexOfFirst { it.sectionIndex == section + direction }
@@ -188,11 +242,27 @@ object NarrationPlayer {
     fun stop() {
         scope.launch {
             lifecycleLock.withLock {
-                stopCurrentRun()
-                script = null
-                withEngineReleased()
-                paused = false
-                _state.update { NarrationState(speed = it.speed, voice = it.voice) }
+                stopLocked()
+            }
+        }
+    }
+
+    private suspend fun stopLocked() {
+        upNext.clear()
+        stopCurrentRun()
+        script = null
+        withEngineReleased()
+        paused = false
+        _state.update { NarrationState(speed = it.speed, voice = it.voice) }
+    }
+
+    private fun skipToNextArticle() {
+        val context = appContext ?: return
+        scope.launch {
+            lifecycleLock.withLock {
+                if (upNext.isNotEmpty() && !startNextQueuedLocked(context)) {
+                    stopLocked()
+                }
             }
         }
     }
@@ -303,8 +373,16 @@ object NarrationPlayer {
         }
     }
 
+    /** Moves on to the next queued article, or ends narration when there's none. */
     private fun finished() {
-        stop()
+        val context = appContext
+        scope.launch {
+            lifecycleLock.withLock {
+                if (context == null || !startNextQueuedLocked(context)) {
+                    stopLocked()
+                }
+            }
+        }
     }
 
     private fun setPlaybackStatus(status: NarrationStatus) {

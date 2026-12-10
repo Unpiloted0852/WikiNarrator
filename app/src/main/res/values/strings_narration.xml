@@ -25,4 +25,25 @@
     <string name="app_update_allow_installs" translatable="false">Allow WikiNarrator to install updates, then tap Update again.</string>
     <string name="app_update_downloading" translatable="false">Downloading version %s…</string>
     <string name="app_update_failed" translatable="false">Update not installed: %s</string>
+    <string name="downloads_title" translatable="false">Downloads</string>
+    <plurals name="downloads_summary" translatable="false">
+        <item quantity="one">%1$d article, using %2$s</item>
+        <item quantity="other">%1$d articles, using %2$s</item>
+    </plurals>
+    <string name="downloads_free_space" translatable="false">%s free on this phone</string>
+    <plurals name="downloads_waiting" translatable="false">
+        <item quantity="one">%d article is still downloading. Downloads finish the next time you\'re online.</item>
+        <item quantity="other">%d articles are still downloading. Downloads finish the next time you\'re online.</item>
+    </plurals>
+    <string name="downloads_waiting_one" translatable="false">Waiting to download</string>
+    <string name="downloads_size_read_only" translatable="false">%s · read only, narration is for English articles</string>
+    <string name="downloads_listen_to_all" translatable="false">Listen to all</string>
+    <string name="downloads_listen_from_here" translatable="false">Listen from here</string>
+    <string name="downloads_remove" translatable="false">Remove download</string>
+    <string name="downloads_remove_all" translatable="false">Remove all</string>
+    <string name="downloads_remove_all_title" translatable="false">Remove all downloads?</string>
+    <string name="downloads_remove_all_message" translatable="false">The articles stay in your reading lists, but you\'ll need a connection to read them.</string>
+    <string name="downloads_remove_all_confirm" translatable="false">Remove</string>
+    <string name="downloads_empty_title" translatable="false">No downloads yet</string>
+    <string name="downloads_empty_message" translatable="false">Tap the bookmark on an article to save it. Saved articles download for reading and listening without a connection.</string>
 </resources>
