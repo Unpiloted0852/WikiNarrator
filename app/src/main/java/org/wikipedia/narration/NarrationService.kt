@@ -11,7 +11,10 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -21,20 +24,62 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import org.wikipedia.R
 import org.wikipedia.page.PageActivity
 
 /**
- * Keeps narration alive with the screen off and exposes it to the lock screen and headset buttons.
- * It deliberately never requests audio focus, so that it mixes with other audio instead of being paused by it.
+ * Keeps narration alive with the screen off and exposes it to the lock screen, headset buttons and
+ * Android Auto. On the phone it doesn't request audio focus, so that it mixes with other audio
+ * instead of being paused by it. In the car it has to: Android Auto plays the phone's media through
+ * the car only for the app holding audio focus, and the car stays silent otherwise.
  */
 class NarrationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var mediaSession: MediaSession
     private lateinit var wakeLock: PowerManager.WakeLock
+    private lateinit var audioManager: AudioManager
+    private var focusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus = false
+    private var resumeOnFocusGain = false
+    private var inCar = false
+    private var carConnectedAtMillis = 0L
+    private var reclaimFocusJob: Job? = null
+    private var lastMetadataKey: Pair<String, String>? = null
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                if (resumeOnFocusGain) {
+                    resumeOnFocusGain = false
+                    NarrationPlayer.resume()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                hasAudioFocus = false
+                resumeOnFocusGain = false
+                if (System.currentTimeMillis() - carConnectedAtMillis < CAR_SETTLE_MILLIS && isNarrating()) {
+                    // Android Auto takes focus for itself while it connects, which isn't a reason to stop.
+                    reclaimFocusAfter(CAR_RECLAIM_DELAY_MILLIS)
+                } else {
+                    NarrationPlayer.pause()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                // Speech is hard to follow under a navigation prompt or a call, so it pauses rather than ducks.
+                if (isNarrating()) {
+                    resumeOnFocusGain = true
+                    NarrationPlayer.pause()
+                }
+            }
+        }
+    }
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -45,6 +90,7 @@ class NarrationService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        audioManager = getSystemService(AudioManager::class.java)
         mediaSession = MediaSession(this, "WikipediaNarration").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() = NarrationPlayer.resume()
@@ -66,7 +112,21 @@ class NarrationService : Service() {
                 stopSelf()
             } else {
                 updateSession(state)
+                updateAudioFocus()
                 getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(state))
+            }
+        }.launchIn(scope)
+
+        AndroidAutoConnection.isProjecting(this).onEach { projecting ->
+            if (projecting && !inCar) {
+                carConnectedAtMillis = System.currentTimeMillis()
+            }
+            inCar = projecting
+            if (projecting) {
+                // Give Android Auto a moment to finish taking focus for itself as it connects.
+                reclaimFocusAfter(CAR_RECLAIM_DELAY_MILLIS)
+            } else {
+                abandonAudioFocus()
             }
         }.launchIn(scope)
     }
@@ -83,6 +143,7 @@ class NarrationService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        abandonAudioFocus()
         unregisterReceiver(noisyReceiver)
         wakeLock.release()
         mediaSession.release()
@@ -99,7 +160,81 @@ class NarrationService : Service() {
         }
     }
 
+    private fun isNarrating(): Boolean {
+        return NarrationPlayer.state.value.status.let {
+            it == NarrationStatus.PLAYING || it == NarrationStatus.BUFFERING || it == NarrationStatus.PREPARING
+        }
+    }
+
+    private fun reclaimFocusAfter(delayMillis: Long) {
+        reclaimFocusJob?.cancel()
+        reclaimFocusJob = scope.launch {
+            delay(delayMillis)
+            updateAudioFocus()
+        }
+    }
+
+    private fun updateAudioFocus() {
+        if (!inCar) {
+            abandonAudioFocus()
+        } else if (!hasAudioFocus && isNarrating()) {
+            requestAudioFocus()
+        }
+    }
+
+    private fun requestAudioFocus() {
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build())
+                .setAcceptsDelayedFocusGain(true)
+                .setWillPauseWhenDucked(true)
+                .setOnAudioFocusChangeListener(focusListener)
+                .build()
+                .also { focusRequest = it }
+            audioManager.requestAudioFocus(request)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+        }
+        when (result) {
+            AudioManager.AUDIOFOCUS_REQUEST_GRANTED -> hasAudioFocus = true
+            AudioManager.AUDIOFOCUS_REQUEST_DELAYED -> {
+                // Something like a phone call has the car's audio; narration starts when it ends.
+                resumeOnFocusGain = true
+                NarrationPlayer.pause()
+            }
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        reclaimFocusJob?.cancel()
+        resumeOnFocusGain = false
+        if (!hasAudioFocus && focusRequest == null) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(focusListener)
+        }
+        hasAudioFocus = false
+    }
+
     private fun updateSession(state: NarrationState) {
+        val metadataKey = state.articleTitle to state.sectionTitle
+        if (metadataKey != lastMetadataKey) {
+            lastMetadataKey = metadataKey
+            // Android Auto and the lock screen show what's being read from this.
+            mediaSession.setMetadata(MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, state.articleTitle)
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, state.articleTitle)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, state.sectionTitle)
+                .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, state.sectionTitle)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, getString(R.string.app_name))
+                .build())
+        }
         val playbackState = if (state.status == NarrationStatus.PAUSED) PlaybackState.STATE_PAUSED else PlaybackState.STATE_PLAYING
         mediaSession.setPlaybackState(PlaybackState.Builder()
             .setActions(PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
@@ -147,6 +282,8 @@ class NarrationService : Service() {
     companion object {
         private const val CHANNEL_ID = "narration"
         private const val NOTIFICATION_ID = 7001
+        private const val CAR_SETTLE_MILLIS = 5000L
+        private const val CAR_RECLAIM_DELAY_MILLIS = 1500L
         private const val ACTION_TOGGLE = "org.wikipedia.narration.TOGGLE"
         private const val ACTION_NEXT = "org.wikipedia.narration.NEXT"
         private const val ACTION_PREVIOUS = "org.wikipedia.narration.PREVIOUS"

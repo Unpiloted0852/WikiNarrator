@@ -60,6 +60,8 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
+        <!-- Android Auto's connection state, so that narration can take the car's audio. -->
+        <provider android:authorities="androidx.car.app.connection" />
     </queries>
 
     <application
