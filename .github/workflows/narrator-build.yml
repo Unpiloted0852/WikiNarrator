@@ -20,7 +20,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v5
       - name: Fetch the speech runtime
         run: |
           VERSION=$(sed -n 's/^SHERPA_VERSION=//p' scripts/fetch_narration_model.sh)
