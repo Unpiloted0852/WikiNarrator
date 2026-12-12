@@ -626,6 +626,7 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
         binding.pageNarrationControls.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         binding.pageNarrationControls.setContent {
             val narrationState by NarrationPlayer.state.collectAsState()
+            val sleepTimer by NarrationPlayer.sleepTimer.collectAsState()
             BaseTheme {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.BottomEnd) {
                     if (narratableTitle?.wikiSite?.languageCode == "en") {
@@ -638,7 +639,12 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
                             onNext = { NarrationPlayer.skipSection(1) },
                             onCycleSpeed = NarrationPlayer::cycleSpeed,
                             onStop = NarrationPlayer::stop,
-                            onCycleVoice = NarrationPlayer::cycleVoice
+                            onCycleVoice = NarrationPlayer::cycleVoice,
+                            sleepTimer = sleepTimer,
+                            onSkipBack = { NarrationPlayer.skipBy(-NarrationPlayer.SKIP_BACK_SECONDS) },
+                            onSkipForward = { NarrationPlayer.skipBy(NarrationPlayer.SKIP_FORWARD_SECONDS) },
+                            onSetSleepTimer = NarrationPlayer::setSleepTimer,
+                            onSleepAtEndOfArticle = NarrationPlayer::sleepAtEndOfArticle
                         )
                     }
                 }

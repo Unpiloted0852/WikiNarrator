@@ -18,6 +18,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
@@ -98,6 +99,14 @@ class NarrationService : Service() {
                 override fun onStop() = NarrationPlayer.stop()
                 override fun onSkipToNext() = NarrationPlayer.skipSection(1)
                 override fun onSkipToPrevious() = NarrationPlayer.skipSection(-1)
+                override fun onRewind() = NarrationPlayer.skipBy(-NarrationPlayer.SKIP_BACK_SECONDS)
+                override fun onFastForward() = NarrationPlayer.skipBy(NarrationPlayer.SKIP_FORWARD_SECONDS)
+                override fun onCustomAction(action: String, extras: Bundle?) {
+                    when (action) {
+                        CUSTOM_SKIP_BACK -> onRewind()
+                        CUSTOM_SKIP_FORWARD -> onFastForward()
+                    }
+                }
             })
             isActive = true
         }
@@ -238,7 +247,13 @@ class NarrationService : Service() {
         val playbackState = if (state.status == NarrationStatus.PAUSED) PlaybackState.STATE_PAUSED else PlaybackState.STATE_PLAYING
         mediaSession.setPlaybackState(PlaybackState.Builder()
             .setActions(PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-                    PlaybackState.ACTION_STOP or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS)
+                    PlaybackState.ACTION_STOP or PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackState.ACTION_REWIND or PlaybackState.ACTION_FAST_FORWARD)
+            // Android Auto and the system media controls show these as extra buttons.
+            .addCustomAction(PlaybackState.CustomAction.Builder(CUSTOM_SKIP_BACK,
+                getString(R.string.narration_skip_back, NarrationPlayer.SKIP_BACK_SECONDS), R.drawable.ic_narration_skip_back).build())
+            .addCustomAction(PlaybackState.CustomAction.Builder(CUSTOM_SKIP_FORWARD,
+                getString(R.string.narration_skip_forward, NarrationPlayer.SKIP_FORWARD_SECONDS), R.drawable.ic_narration_skip_forward).build())
             .setState(playbackState, PlaybackState.PLAYBACK_POSITION_UNKNOWN, state.speed)
             .build())
     }
@@ -288,6 +303,8 @@ class NarrationService : Service() {
         private const val ACTION_NEXT = "org.wikipedia.narration.NEXT"
         private const val ACTION_PREVIOUS = "org.wikipedia.narration.PREVIOUS"
         private const val ACTION_STOP = "org.wikipedia.narration.STOP"
+        private const val CUSTOM_SKIP_BACK = "org.wikipedia.narration.SKIP_BACK"
+        private const val CUSTOM_SKIP_FORWARD = "org.wikipedia.narration.SKIP_FORWARD"
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, NarrationService::class.java))

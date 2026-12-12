@@ -26,6 +26,7 @@ import kotlinx.coroutines.withContext
 import org.wikipedia.BuildConfig
 import org.wikipedia.util.log.L
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -40,6 +41,12 @@ data class NarrationState(
     val speed: Float = 1f,
     val voice: NarrationVoiceType = NarrationVoiceType.PHONON
 )
+
+/** A running sleep timer: a countdown of listening time, or the end of the article being read. */
+sealed interface SleepTimer {
+    data class Countdown(val remainingMillis: Long) : SleepTimer
+    data object EndOfArticle : SleepTimer
+}
 
 /** A word to mark on the page: its block, and its position among that block's words. */
 data class NarrationCue(val blockId: Int, val wordIndex: Int)
@@ -57,11 +64,18 @@ object NarrationPlayer {
     private const val WRITE_BLOCK_SAMPLES = 2048
 
     val SPEEDS = listOf(1f, 1.15f, 1.3f, 0.9f)
+    const val SKIP_BACK_SECONDS = 10
+    const val SKIP_FORWARD_SECONDS = 30
+    val SLEEP_TIMER_MINUTES = listOf(15, 30, 45, 60)
+    private const val SLEEP_FADE_MILLIS = 10_000L
+    private const val SLEEP_TICK_MILLIS = 250L
+    // How long a sentence nobody has synthesized yet is guessed to take at normal speed.
+    private const val ESTIMATED_MILLIS_PER_CHAR = 65f
 
     private class SpokenChunk(val index: Int, val samples: FloatArray, val pauseMillis: Int, val wordEnds: IntArray)
 
     /** A clip already handed to the track, placed on the track's own timeline. */
-    private class QueuedClip(val startFrame: Long, val endFrame: Long, val chunk: NarrationChunk, val wordEnds: IntArray)
+    private class QueuedClip(val startFrame: Long, val endFrame: Long, val index: Int, val chunk: NarrationChunk, val wordEnds: IntArray)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     // The native engine isn't thread safe, so all synthesis happens on one dedicated thread.
@@ -82,6 +96,18 @@ object NarrationPlayer {
     private var runJob: Job? = null
 
     @Volatile private var paused = false
+
+    // The sentence being heard and how far into it, as opposed to positionChunk, which runs ahead with the buffer.
+    @Volatile private var playingChunk = 0
+    @Volatile private var playingIntoMillis = 0L
+    // How long each sentence of the current script took to play, at the current speed.
+    private val chunkMillis = ConcurrentHashMap<Int, Long>()
+
+    private val _sleepTimer = MutableStateFlow<SleepTimer?>(null)
+    val sleepTimer = _sleepTimer.asStateFlow()
+    private var sleepJob: Job? = null
+    @Volatile private var currentTrack: AudioTrack? = null
+    @Volatile private var volume = 1f
 
     /** An article waiting to be read after the current one, with its HTML fetched only when its turn comes. */
     class QueuedArticle(val key: String, val title: String, val loadHtml: suspend () -> String)
@@ -118,7 +144,7 @@ object NarrationPlayer {
         }
     }
 
-    private suspend fun startNextQueuedLocked(context: Context): Boolean {
+    private suspend fun startNextQueuedLocked(context: Context, startPaused: Boolean = false): Boolean {
         while (upNext.isNotEmpty()) {
             val next = upNext.removeFirst()
             stopCurrentRun()
@@ -132,22 +158,27 @@ object NarrationPlayer {
                 L.w("Couldn't load ${next.key} for narration", e)
                 continue
             }
-            startLocked(context, next.key, next.title, html)
+            startLocked(context, next.key, next.title, html, startPaused)
             return true
         }
         return false
     }
 
-    private suspend fun startLocked(appContext: Context, articleKey: String, title: String, html: String) {
+    private suspend fun startLocked(appContext: Context, articleKey: String, title: String, html: String, startPaused: Boolean = false) {
         stopCurrentRun()
-        paused = false
+        paused = startPaused
         _state.value = NarrationState(NarrationStatus.PREPARING, articleKey, title, title, _state.value.speed, savedVoice(appContext))
         try {
             articleHtml = html
             script = ArticleScriptBuilder.build(title, html, _state.value.voice.respellsLatin)
             positionChunk = 0
+            chunkMillis.clear()
             val tts = engine ?: createEngine(appContext).also { engine = it }
             launchRun(tts)
+            if (startPaused) {
+                // The first sentences are prepared in the background, ready for when play is pressed.
+                _state.update { it.copy(status = NarrationStatus.PAUSED) }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -169,7 +200,122 @@ object NarrationPlayer {
     fun resume() {
         if (_state.value.status != NarrationStatus.PAUSED) return
         paused = false
+        if (_sleepTimer.value !is SleepTimer.Countdown) setVolume(1f)
         _state.update { it.copy(status = NarrationStatus.PLAYING) }
+    }
+
+    /**
+     * Moves by about [seconds] of listening, backwards when negative. Playback restarts at the start
+     * of the sentence nearest that point, since a sentence is the smallest piece the voice can start from.
+     */
+    fun skipBy(seconds: Int) {
+        scope.launch {
+            lifecycleLock.withLock {
+                val current = script ?: return@withLock
+                val tts = engine ?: return@withLock
+                if (_state.value.status == NarrationStatus.PREPARING && !paused) return@withLock
+                val target = timeShiftedChunk(current, seconds * 1000L)
+                if (target == null) {
+                    // Past the end: on to the next article, or the last sentence of this one.
+                    val context = appContext
+                    if (upNext.isNotEmpty() && context != null) {
+                        if (!startNextQueuedLocked(context, paused)) stopLocked()
+                        return@withLock
+                    }
+                    if (playingChunk >= current.chunks.lastIndex) return@withLock
+                }
+                stopCurrentRun()
+                positionChunk = target ?: current.chunks.lastIndex
+                launchRun(tts)
+            }
+        }
+    }
+
+    /** The sentence to start from to move [shiftMillis] from what's being heard, or null when that's past the end. */
+    private fun timeShiftedChunk(current: ArticleScript, shiftMillis: Long): Int? {
+        val chunks = current.chunks
+        var index = playingChunk.coerceIn(0, chunks.lastIndex)
+        val millisPerChar = millisPerChar(current)
+        fun duration(i: Int) = chunkMillis[i] ?: (chunks[i].text.length * millisPerChar).toLong()
+        if (shiftMillis < 0) {
+            var remaining = -shiftMillis - playingIntoMillis
+            while (remaining > 0 && index > 0) {
+                index--
+                remaining -= duration(index)
+            }
+            return index
+        }
+        var remaining = shiftMillis - (duration(index) - playingIntoMillis).coerceAtLeast(0)
+        index++
+        while (index < chunks.size) {
+            val length = duration(index)
+            if (remaining < length) return index
+            remaining -= length
+            index++
+        }
+        return null
+    }
+
+    /** How long a character takes to say, from the sentences already played, or a guess before there are any. */
+    private fun millisPerChar(current: ArticleScript): Float {
+        var millis = 0L
+        var chars = 0
+        chunkMillis.forEach { (index, length) ->
+            current.chunks.getOrNull(index)?.let {
+                millis += length
+                chars += it.text.length
+            }
+        }
+        return if (chars > 0) millis.toFloat() / chars else ESTIMATED_MILLIS_PER_CHAR / _state.value.speed
+    }
+
+    /** Starts a sleep timer of [minutes] of listening, or turns it off when [minutes] is 0. */
+    fun setSleepTimer(minutes: Int) {
+        sleepJob?.cancel()
+        sleepJob = null
+        setVolume(1f)
+        if (minutes <= 0) {
+            _sleepTimer.value = null
+            return
+        }
+        var remaining = minutes * 60_000L
+        _sleepTimer.value = SleepTimer.Countdown(remaining)
+        sleepJob = scope.launch {
+            var last = System.nanoTime()
+            while (true) {
+                delay(SLEEP_TICK_MILLIS)
+                val now = System.nanoTime()
+                val elapsed = (now - last) / 1_000_000
+                last = now
+                // Like a podcast player's timer, it only counts time spent listening.
+                if (paused || _state.value.status == NarrationStatus.IDLE) continue
+                val secondsBefore = (remaining + 999) / 1000
+                remaining -= elapsed
+                if (remaining <= 0) {
+                    // Stays silent until play is pressed again, so the end of the fade can't come back loud.
+                    _sleepTimer.value = null
+                    pause()
+                    break
+                }
+                setVolume(if (remaining < SLEEP_FADE_MILLIS) remaining.toFloat() / SLEEP_FADE_MILLIS else 1f)
+                if ((remaining + 999) / 1000 != secondsBefore) {
+                    _sleepTimer.value = SleepTimer.Countdown(remaining)
+                }
+            }
+        }
+    }
+
+    /** Pauses when the article being read ends, with the next queued one, if any, ready to go. */
+    fun sleepAtEndOfArticle() {
+        sleepJob?.cancel()
+        sleepJob = null
+        setVolume(1f)
+        _sleepTimer.value = SleepTimer.EndOfArticle
+    }
+
+    private fun setVolume(level: Float) {
+        volume = level
+        currentTrack?.setVolume(level)
     }
 
     fun skipSection(direction: Int) {
@@ -193,7 +339,10 @@ object NarrationPlayer {
     fun cycleSpeed() {
         _state.update { it.copy(speed = SPEEDS[(SPEEDS.indexOf(it.speed) + 1) % SPEEDS.size]) }
         // Speed is applied by the voice rather than by resampling, so queued audio has to be redone.
-        restartAt { positionChunk }
+        restartAt {
+            chunkMillis.clear()
+            playingChunk
+        }
     }
 
     /** Switches to the next voice and carries on from the sentence being read. */
@@ -209,8 +358,9 @@ object NarrationPlayer {
                 script?.let { previous ->
                     // The new voice may need the names spelled differently, which can change the sentences.
                     val rebuilt = ArticleScriptBuilder.build(_state.value.articleTitle, articleHtml, voice.respellsLatin)
-                    positionChunk = matchingPosition(previous, rebuilt, positionChunk)
+                    positionChunk = matchingPosition(previous, rebuilt, playingChunk)
                     script = rebuilt
+                    chunkMillis.clear()
                 }
                 if (script != null) {
                     try {
@@ -253,6 +403,10 @@ object NarrationPlayer {
         script = null
         withEngineReleased()
         paused = false
+        sleepJob?.cancel()
+        sleepJob = null
+        _sleepTimer.value = null
+        setVolume(1f)
         _state.update { NarrationState(speed = it.speed, voice = it.voice) }
     }
 
@@ -294,6 +448,8 @@ object NarrationPlayer {
         val current = script ?: return
         val speed = _state.value.speed
         val firstChunk = positionChunk
+        playingChunk = firstChunk
+        playingIntoMillis = 0
         runJob = scope.launch {
             val queue = Channel<SpokenChunk>(AUDIO_QUEUE_SIZE)
             val producer = launch(synthesisDispatcher) {
@@ -310,6 +466,8 @@ object NarrationPlayer {
                         L.w("Narration produced no audio for chunk $index")
                         continue
                     }
+                    val frames = samples.size + tts.sampleRate.toLong() * chunk.pauseMillis / 1000
+                    chunkMillis[index] = (frames * 1000 / tts.sampleRate / (if (tts.appliesSpeed) 1f else speed)).toLong()
                     val wordEnds = WordTiming.estimateWordEnds(chunk.text.split(' '), samples)
                     queue.send(SpokenChunk(index, samples, chunk.pauseMillis, wordEnds))
                 }
@@ -320,8 +478,11 @@ object NarrationPlayer {
                 // Stretches time without changing pitch.
                 track.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
             }
+            track.setVolume(volume)
+            currentTrack = track
             val queuedClips = ConcurrentLinkedQueue<QueuedClip>()
-            val cuePoller = launch { publishCues(track, queuedClips) }
+            val framesPerMilli = tts.sampleRate / 1000f * (if (tts.appliesSpeed) 1f else speed)
+            val cuePoller = launch { publishCues(track, queuedClips, framesPerMilli) }
             var framesWritten = 0L
             try {
                 track.play()
@@ -333,7 +494,7 @@ object NarrationPlayer {
                     }
                     setPlaybackStatus(NarrationStatus.PLAYING)
                     val clipEnd = framesWritten + spoken.samples.size
-                    queuedClips.add(QueuedClip(framesWritten, clipEnd, current.chunks[spoken.index], spoken.wordEnds))
+                    queuedClips.add(QueuedClip(framesWritten, clipEnd, spoken.index, current.chunks[spoken.index], spoken.wordEnds))
                     writeToTrack(track, spoken.samples)
                     val pauseFrames = tts.sampleRate * spoken.pauseMillis / 1000
                     writeToTrack(track, FloatArray(pauseFrames))
@@ -349,6 +510,7 @@ object NarrationPlayer {
                 producer.cancel()
                 withContext(NonCancellable) { cuePoller.cancelAndJoin() }
                 _cue.value = null
+                if (currentTrack === track) currentTrack = null
                 track.pause()
                 track.flush()
                 track.release()
@@ -356,12 +518,16 @@ object NarrationPlayer {
         }
     }
 
-    private suspend fun publishCues(track: AudioTrack, clips: ConcurrentLinkedQueue<QueuedClip>) {
+    private suspend fun publishCues(track: AudioTrack, clips: ConcurrentLinkedQueue<QueuedClip>, framesPerMilli: Float) {
         while (true) {
             // The head position is a wrapping 32-bit counter of frames actually played.
             val played = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
             while ((clips.peek()?.endFrame ?: Long.MAX_VALUE) <= played && clips.size > 1) clips.poll()
             clips.peek()?.let { clip ->
+                if (played >= clip.startFrame) {
+                    playingChunk = clip.index
+                    playingIntoMillis = ((played - clip.startFrame) / framesPerMilli).toLong()
+                }
                 if (played >= clip.startFrame && clip.chunk.blockId >= 0 && clip.chunk.sourceWordIndices.isNotEmpty()) {
                     val intoClip = (played - clip.startFrame).toInt()
                     val spokenIndex = clip.wordEnds.indexOfFirst { intoClip < it }.let { if (it < 0) clip.wordEnds.lastIndex else it }
@@ -378,7 +544,9 @@ object NarrationPlayer {
         val context = appContext
         scope.launch {
             lifecycleLock.withLock {
-                if (context == null || !startNextQueuedLocked(context)) {
+                val sleepNow = _sleepTimer.value == SleepTimer.EndOfArticle
+                if (sleepNow) _sleepTimer.value = null
+                if (context == null || !startNextQueuedLocked(context, startPaused = sleepNow)) {
                     stopLocked()
                 }
             }

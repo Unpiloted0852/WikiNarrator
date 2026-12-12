@@ -10,6 +10,13 @@
     <string name="narration_preparing" translatable="false">Warming up the voice…</string>
     <string name="narration_speed_format" translatable="false">%.2gx</string>
     <string name="narration_failed" translatable="false">Couldn\'t read this article aloud.</string>
+    <string name="narration_skip_back" translatable="false">Back %d seconds</string>
+    <string name="narration_skip_forward" translatable="false">Forward %d seconds</string>
+    <string name="narration_sleep_timer" translatable="false">Sleep timer</string>
+    <string name="narration_sleep_timer_off" translatable="false">Off</string>
+    <string name="narration_sleep_timer_minutes" translatable="false">%d minutes</string>
+    <string name="narration_sleep_timer_end_of_article" translatable="false">End of article</string>
+    <string name="narration_sleep_timer_remaining" translatable="false">%1$d:%2$02d</string>
     <string name="narration_voice_format" translatable="false">Voice: %s</string>
     <string name="app_update_settings_heading" translatable="false">Updates</string>
     <string name="app_update_check_now" translatable="false">Check for updates</string>

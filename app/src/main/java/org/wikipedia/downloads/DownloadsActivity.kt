@@ -124,6 +124,7 @@ fun DownloadsScreen(
         },
         bottomBar = {
             if (narrationActive) {
+                val sleepTimer by NarrationPlayer.sleepTimer.collectAsState()
                 NarrationControls(
                     state = narrationState,
                     articleKey = narrationState.articleKey,
@@ -133,7 +134,12 @@ fun DownloadsScreen(
                     onNext = { NarrationPlayer.skipSection(1) },
                     onCycleSpeed = NarrationPlayer::cycleSpeed,
                     onStop = NarrationPlayer::stop,
-                    onCycleVoice = NarrationPlayer::cycleVoice
+                    onCycleVoice = NarrationPlayer::cycleVoice,
+                    sleepTimer = sleepTimer,
+                    onSkipBack = { NarrationPlayer.skipBy(-NarrationPlayer.SKIP_BACK_SECONDS) },
+                    onSkipForward = { NarrationPlayer.skipBy(NarrationPlayer.SKIP_FORWARD_SECONDS) },
+                    onSetSleepTimer = NarrationPlayer::setSleepTimer,
+                    onSleepAtEndOfArticle = NarrationPlayer::sleepAtEndOfArticle
                 )
             }
         },
