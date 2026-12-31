@@ -70,6 +70,7 @@ class DownloadsActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NarrationPlayer.warmUp(this)
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val narrationState by NarrationPlayer.state.collectAsState()

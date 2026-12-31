@@ -1,17 +1,16 @@
 package org.wikipedia.narration
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.hamcrest.CoreMatchers.equalTo
 import org.hamcrest.MatcherAssert.assertThat
-import org.json.JSONObject
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
 import java.io.File
 
 /** Uses the real dictionaries, so it's skipped until scripts/fetch_narration_model.sh has been run. */
-@RunWith(RobolectricTestRunner::class)
 class PhonemizerTest {
     private lateinit var phonemizer: Phonemizer
 
@@ -19,8 +18,8 @@ class PhonemizerTest {
     fun setUp() {
         val assets = listOf("src/main/assets/narration_kitten", "app/src/main/assets/narration_kitten").map(::File).firstOrNull { File(it, "lexicon.tsv").exists() }
         assumeTrue(assets != null)
-        val config = JSONObject(File(assets, "g2p_config.json").readText())
-        val guesser = SpellingGuesser(File(assets, "g2p.safetensors").readBytes(), config.getString("grapheme_chars"), config.getString("phoneme_chars"))
+        val config = Json.parseToJsonElement(File(assets, "g2p_config.json").readText()).jsonObject
+        val guesser = SpellingGuesser(File(assets, "g2p.safetensors").readBytes(), config.getValue("grapheme_chars").jsonPrimitive.content, config.getValue("phoneme_chars").jsonPrimitive.content)
         phonemizer = Phonemizer(PronunciationLexicon(File(assets, "lexicon.tsv").readBytes()), guesser)
     }
 

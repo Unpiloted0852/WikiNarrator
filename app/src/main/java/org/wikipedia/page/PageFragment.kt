@@ -39,6 +39,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textview.MaterialTextView
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.float
 import kotlinx.serialization.json.jsonArray
@@ -315,6 +316,7 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
         }
         activeTimer.pause()
         addTimeSpentReading(activeTimer.elapsedSec)
+        NarrationPlayer.stopPreparing()
         pageFragmentLoadState.updateCurrentBackStackItem()
         app.commitTabState()
         val time = if (app.tabList.size >= 1 && !pageFragmentLoadState.backStackEmpty()) System.currentTimeMillis() else 0
@@ -667,15 +669,43 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
     private fun startNarration() {
         val title = model.title ?: return
         narratableTitle = title
-        bridge.evaluateImmediate(NarrationHighlighter.TAG_BLOCKS_AND_READ_HTML) { serializedHtml ->
-            if (!isAdded || serializedHtml.isNullOrEmpty() || serializedHtml == "null") {
-                FeedbackUtil.showMessage(requireActivity(), R.string.narration_failed)
-                return@evaluateImmediate
-            }
-            // evaluateJavascript hands back the result as a JSON string literal.
-            val html = JSONArray("[$serializedHtml]").getString(0)
-            NarrationPlayer.start(requireContext(), title.prefixedText, title.displayText.let { StringUtil.fromHtml(it).toString() }, html)
+        if (NarrationPlayer.startPrepared(requireContext(), title.prefixedText)) {
             NarrationService.start(requireContext())
+            return
+        }
+        readNarrationHtml { html ->
+            if (html == null) {
+                FeedbackUtil.showMessage(requireActivity(), R.string.narration_failed)
+                return@readNarrationHtml
+            }
+            NarrationPlayer.start(requireContext(), title.prefixedText, narrationTitle(title), html)
+            NarrationService.start(requireContext())
+        }
+    }
+
+    /** Gets the start of the article ready to be heard, once it has been open for a moment. */
+    private fun prepareNarration() {
+        val title = model.title ?: return
+        if (title.wikiSite.languageCode != "en") return
+        viewLifecycleOwner.lifecycleScope.launch {
+            delay(NARRATION_PREPARE_DELAY_MILLIS)
+            if (!isResumed || model.title != title) return@launch
+            readNarrationHtml { html ->
+                if (html != null && isResumed && model.title == title) {
+                    NarrationPlayer.prepare(requireContext(), title.prefixedText, narrationTitle(title), html)
+                }
+            }
+        }
+    }
+
+    private fun narrationTitle(title: PageTitle) = StringUtil.fromHtml(title.displayText).toString()
+
+    private fun readNarrationHtml(onRead: (String?) -> Unit) {
+        bridge.evaluateImmediate(NarrationHighlighter.TAG_BLOCKS_AND_READ_HTML) { serializedHtml ->
+            if (isAdded) {
+                // evaluateJavascript hands back the result as a JSON string literal.
+                onRead(serializedHtml?.takeIf { it.isNotEmpty() && it != "null" }?.let { JSONArray("[$it]").getString(0) })
+            }
         }
     }
 
@@ -853,6 +883,7 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
             bridge.onPcsReady()
             articleInteractionEvent?.logLoaded()
             narratableTitle = model.title
+            prepareNarration()
             callback()?.onPageLoadComplete()
 
             JsonUtil.decodeFromElement<PageMetadata>(payload)?.let { metadata ->
@@ -1136,6 +1167,7 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
         webView.visibility = View.VISIBLE
         binding.pageActionsTabLayout.visibility = View.VISIBLE
         narratableTitle = model.title
+        NarrationPlayer.stopPreparing(forget = true)
         binding.pageActionsTabLayout.enableAllTabs()
         updateProgressBar(true)
         pageRefreshed = isRefresh
@@ -1595,6 +1627,8 @@ class PageFragment : Fragment(), BackPressedHandler, CommunicationBridge.Communi
     }
 
     companion object {
+        // Long enough to pass over articles that are only glanced at on the way to another.
+        private const val NARRATION_PREPARE_DELAY_MILLIS = 1500L
         private const val ARG_THEME_CHANGE_SCROLLED = "themeChangeScrolled"
         private val REFRESH_SPINNER_ADDITIONAL_OFFSET = (16 * DimenUtil.densityScalar).toInt()
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.PowerManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +63,9 @@ object NarrationPlayer {
     // The voice is only a little faster than speech on many phones, so it's let far ahead to cover slow moments.
     private const val AUDIO_QUEUE_SIZE = 10
     private const val HEAD_START_SECONDS = 3
+    // How much of an open article is spoken before anyone presses play, and how long the voice is then kept loaded.
+    private const val OPENING_SECONDS = 6
+    private const val ENGINE_IDLE_MILLIS = 60_000L
     private const val CUE_POLL_MILLIS = 40L
     private const val WRITE_BLOCK_SAMPLES = 2048
 
@@ -74,6 +79,11 @@ object NarrationPlayer {
     private const val ESTIMATED_MILLIS_PER_CHAR = 65f
 
     private class SpokenChunk(val index: Int, val samples: FloatArray, val pauseMillis: Int, val wordEnds: IntArray)
+
+    /** The start of an article that's open on screen, spoken ahead so that play is answered at once. */
+    private class Opening(val articleKey: String, val title: String, val script: ArticleScript, val voice: NarrationVoiceType, val speed: Float) {
+        val spoken = ConcurrentHashMap<Int, SpokenAudio>()
+    }
 
     /** A clip already handed to the track, placed on the track's own timeline. */
     private class QueuedClip(val startFrame: Long, val endFrame: Long, val index: Int, val chunk: NarrationChunk, val wordEnds: IntArray)
@@ -89,7 +99,12 @@ object NarrationPlayer {
     private val _cue = MutableStateFlow<NarrationCue?>(null)
     val cue = _cue.asStateFlow()
 
+    // Only touched on the synthesis thread.
     private var engine: NarrationVoice? = null
+    @Volatile private var opening: Opening? = null
+    @Volatile private var openingJob: Job? = null
+    @Volatile private var releaseJob: Job? = null
+    private var startedAtNanos = 0L
     private var appContext: Context? = null
     private var script: ArticleScript? = null
     private var positionChunk = 0
@@ -114,13 +129,85 @@ object NarrationPlayer {
 
     private val upNext = ArrayDeque<QueuedArticle>()
 
-    fun start(context: Context, articleKey: String, title: String, html: String) {
+    /**
+     * Speaks the first sentences of an article that has just been opened, in case it's going to be
+     * listened to. Does nothing while something is being read or the phone is saving power.
+     */
+    fun prepare(context: Context, articleKey: String, title: String, html: String) {
+        val appContext = context.applicationContext
+        if (!isIdle() || appContext.getSystemService(PowerManager::class.java).isPowerSaveMode) return
+        openingJob?.cancel()
+        releaseJob?.cancel()
+        openingJob = scope.launch {
+            try {
+                val next = Opening(articleKey, title, ArticleScriptBuilder.build(title, html), savedVoice(appContext), _state.value.speed)
+                ensureActive()
+                opening = next
+                var samples = 0
+                for ((index, chunk) in next.script.chunks.withIndex()) {
+                    if (samples >= OPENING_SECONDS * NarrationVoice.SAMPLE_RATE) break
+                    withContext(synthesisDispatcher) {
+                        val spoken = loadedEngine(appContext).speak(chunk.text, next.voice, next.script.pronunciations, next.speed)
+                        next.spoken[index] = spoken
+                        samples += spoken.samples.size
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                L.w("Couldn't prepare $articleKey for narration", e)
+            } finally {
+                releaseEngineWhenIdle()
+            }
+        }
+    }
+
+    /** Stops preparing an article nobody is looking at anymore. What's ready is kept unless [forget] is set. */
+    fun stopPreparing(forget: Boolean = false) {
+        openingJob?.cancel()
+        if (forget) opening = null
+    }
+
+    /** Loads the voice where narration is likely to be started from, so that it needn't be waited for. */
+    fun warmUp(context: Context) {
+        val appContext = context.applicationContext
+        if (!isIdle()) return
+        releaseJob?.cancel()
+        scope.launch {
+            try {
+                withContext(synthesisDispatcher) { loadedEngine(appContext) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                L.w("Couldn't load the narration voice", e)
+            }
+            releaseEngineWhenIdle()
+        }
+    }
+
+    /** Starts an article that [prepare] has been through. Returns false if it hasn't, and [start] is needed. */
+    fun startPrepared(context: Context, articleKey: String): Boolean {
+        val ready = opening?.takeIf { it.articleKey == articleKey } ?: return false
+        start(context, articleKey, ready.title, "", ready)
+        return true
+    }
+
+    fun start(context: Context, articleKey: String, title: String, html: String) = start(context, articleKey, title, html, null)
+
+    private fun start(context: Context, articleKey: String, title: String, html: String, prepared: Opening?) {
+        openingJob?.cancel()
+        releaseJob?.cancel()
+        startedAtNanos = System.nanoTime()
+        // Set at once, so that the service starting alongside doesn't take the player for idle and stop.
+        if (isIdle()) {
+            _state.value = NarrationState(NarrationStatus.PREPARING, articleKey, title, title, _state.value.speed, savedVoice(context))
+        }
         val appContext = context.applicationContext
         this.appContext = appContext
         scope.launch {
             lifecycleLock.withLock {
                 upNext.clear()
-                startLocked(appContext, articleKey, title, html)
+                startLocked(appContext, articleKey, title, html, prepared = prepared)
             }
         }
     }
@@ -164,16 +251,22 @@ object NarrationPlayer {
         return false
     }
 
-    private suspend fun startLocked(appContext: Context, articleKey: String, title: String, html: String, startPaused: Boolean = false) {
+    private suspend fun startLocked(appContext: Context, articleKey: String, title: String, html: String, startPaused: Boolean = false, prepared: Opening? = null) {
         stopCurrentRun()
         paused = startPaused
         _state.value = NarrationState(NarrationStatus.PREPARING, articleKey, title, title, _state.value.speed, savedVoice(appContext))
         try {
-            script = ArticleScriptBuilder.build(title, html)
+            if (prepared != null) {
+                script = prepared.script
+            } else {
+                coroutineScope {
+                    launch(synthesisDispatcher) { loadedEngine(appContext) }
+                    script = ArticleScriptBuilder.build(title, html)
+                }
+            }
             positionChunk = 0
             chunkMillis.clear()
-            val tts = engine ?: createEngine(appContext).also { engine = it }
-            launchRun(tts)
+            launchRun()
             if (startPaused) {
                 // The first sentences are prepared in the background, ready for when play is pressed.
                 _state.update { it.copy(status = NarrationStatus.PAUSED) }
@@ -211,7 +304,6 @@ object NarrationPlayer {
         scope.launch {
             lifecycleLock.withLock {
                 val current = script ?: return@withLock
-                val tts = engine ?: return@withLock
                 if (_state.value.status == NarrationStatus.PREPARING && !paused) return@withLock
                 val target = timeShiftedChunk(current, seconds * 1000L)
                 if (target == null) {
@@ -225,7 +317,7 @@ object NarrationPlayer {
                 }
                 stopCurrentRun()
                 positionChunk = target ?: current.chunks.lastIndex
-                launchRun(tts)
+                launchRun()
             }
         }
     }
@@ -373,13 +465,13 @@ object NarrationPlayer {
         upNext.clear()
         stopCurrentRun()
         script = null
-        withEngineReleased()
         paused = false
         sleepJob?.cancel()
         sleepJob = null
         _sleepTimer.value = null
         setVolume(1f)
         _state.update { NarrationState(speed = it.speed, voice = it.voice) }
+        releaseEngineWhenIdle()
     }
 
     private fun skipToNextArticle() {
@@ -396,10 +488,10 @@ object NarrationPlayer {
     private fun restartAt(chunk: () -> Int) {
         scope.launch {
             lifecycleLock.withLock {
-                val tts = engine ?: return@launch
+                if (script == null) return@launch
                 stopCurrentRun()
                 positionChunk = chunk()
-                launchRun(tts)
+                launchRun()
             }
         }
     }
@@ -409,27 +501,44 @@ object NarrationPlayer {
         runJob = null
     }
 
-    private suspend fun withEngineReleased() {
-        withContext(synthesisDispatcher) {
-            engine?.close()
-            engine = null
+    private fun isIdle() = _state.value.status.let { it == NarrationStatus.IDLE || it == NarrationStatus.ERROR }
+
+    /** The voice takes a lot of memory, so it's let go once it has gone unused for a while. */
+    private fun releaseEngineWhenIdle() {
+        releaseJob?.cancel()
+        releaseJob = scope.launch {
+            delay(ENGINE_IDLE_MILLIS)
+            lifecycleLock.withLock {
+                if (isIdle()) {
+                    withContext(synthesisDispatcher) {
+                        engine?.close()
+                        engine = null
+                    }
+                }
+            }
         }
     }
 
-    private fun launchRun(tts: NarrationVoice) {
+    private fun launchRun() {
         val current = script ?: return
+        val context = appContext ?: return
         val speed = _state.value.speed
         val voice = _state.value.voice
         val firstChunk = positionChunk
+        val prepared = opening?.takeIf { it.script === current && it.voice == voice && it.speed == speed }
         playingChunk = firstChunk
         playingIntoMillis = 0
         runJob = scope.launch {
             val queue = Channel<SpokenChunk>(AUDIO_QUEUE_SIZE)
-            val producer = launch(synthesisDispatcher) {
+            // Not a child of this job, so that stopping or skipping needn't wait for the sentence being spoken to finish.
+            val producer = scope.launch {
                 for (index in firstChunk until current.chunks.size) {
                     val chunk = current.chunks[index]
                     val startNanos = System.nanoTime()
-                    val spoken = tts.speak(chunk.text, voice, current.pronunciations, speed)
+                    val spoken = prepared?.spoken?.get(index) ?: withContext(synthesisDispatcher) {
+                        // Preparation may have been in the middle of this very sentence.
+                        prepared?.spoken?.get(index) ?: loadedEngine(context).speak(chunk.text, voice, current.pronunciations, speed)
+                    }
                     val samples = spoken.samples
                     if (BuildConfig.DEBUG) {
                         val audioSeconds = samples.size.toFloat() / NarrationVoice.SAMPLE_RATE
@@ -466,6 +575,9 @@ object NarrationPlayer {
                     positionChunk = spoken.index
                     _state.update {
                         it.copy(sectionTitle = current.sectionTitles.getOrElse(current.chunks[spoken.index].sectionIndex) { "" })
+                    }
+                    if (BuildConfig.DEBUG && framesWritten == 0L) {
+                        L.d("Narration first sound ${(System.nanoTime() - startedAtNanos) / 1_000_000} ms after start, prepared: ${prepared != null}")
                     }
                     setPlaybackStatus(NarrationStatus.PLAYING)
                     val clipEnd = framesWritten + spoken.samples.size
@@ -568,10 +680,11 @@ object NarrationPlayer {
             .build()
     }
 
-    private suspend fun createEngine(context: Context): NarrationVoice {
-        return withContext(synthesisDispatcher) {
+    /** The voice, loaded if it isn't already. To be called on the synthesis thread. */
+    private fun loadedEngine(context: Context): NarrationVoice {
+        return engine ?: run {
             removeOldVoices(context)
-            NarrationVoice(context)
+            NarrationVoice(context).also { engine = it }
         }
     }
 

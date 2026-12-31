@@ -1,6 +1,10 @@
 package org.wikipedia.narration
 
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -22,15 +26,14 @@ class SpellingGuesser(safetensors: ByteArray, private val graphemes: String, pri
     init {
         val buffer = ByteBuffer.wrap(safetensors).order(ByteOrder.LITTLE_ENDIAN)
         val headerLength = buffer.getLong(0).toInt()
-        val header = JSONObject(String(safetensors, HEADER_START, headerLength, Charsets.UTF_8))
-        tensors = header.keys().asSequence().filter { it != "__metadata__" }.associateWith { name ->
-            val entry = header.getJSONObject(name)
-            val shape = entry.getJSONArray("shape")
-            val offsets = entry.getJSONArray("data_offsets")
-            val values = FloatArray((offsets.getInt(1) - offsets.getInt(0)) / Float.SIZE_BYTES)
-            buffer.position(HEADER_START + headerLength + offsets.getInt(0))
+        val header = Json.parseToJsonElement(String(safetensors, HEADER_START, headerLength, Charsets.UTF_8)).jsonObject
+        tensors = header.filterKeys { it != "__metadata__" }.mapValues { (_, entry) ->
+            val shape = entry.jsonObject.getValue("shape").jsonArray.map { it.jsonPrimitive.int }
+            val offsets = entry.jsonObject.getValue("data_offsets").jsonArray.map { it.jsonPrimitive.int }
+            val values = FloatArray((offsets[1] - offsets[0]) / Float.SIZE_BYTES)
+            buffer.position(HEADER_START + headerLength + offsets[0])
             buffer.slice().order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(values)
-            if (shape.length() == 1) Matrix(1, shape.getInt(0), values) else Matrix(shape.getInt(0), shape.getInt(1), values)
+            if (shape.size == 1) Matrix(1, shape[0], values) else Matrix(shape[0], shape[1], values)
         }
         shared = tensors.getValue("model.shared.weight")
     }
