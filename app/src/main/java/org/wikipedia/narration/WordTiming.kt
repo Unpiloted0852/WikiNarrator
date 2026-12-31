@@ -1,15 +1,9 @@
 package org.wikipedia.narration
 
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Connects the words being spoken to the words on the page, and estimates when each is spoken. */
+/** Connects the words being spoken to the words on the page. */
 object WordTiming {
-    private const val SILENCE_LEVEL = 0.012f
-    private const val PAUSE_WEIGHT_COMMA = 3f
-    private const val PAUSE_WEIGHT_STOP = 4f
-    private const val MIN_WORD_WEIGHT = 2f
-
     /**
      * For each spoken word, the index of the page word it came from. Words that survived
      * unchanged anchor the alignment, and rewritten ones ("1939" as "nineteen thirty-nine") are
@@ -63,33 +57,4 @@ object WordTiming {
     }
 
     private fun comparable(word: String) = word.lowercase().filter(Char::isLetterOrDigit)
-
-    /**
-     * The sample at which each word ends. The voice reports no timing, so this spreads the audible
-     * part of the clip across the words by their length, allowing for pauses at punctuation.
-     */
-    fun estimateWordEnds(words: List<String>, samples: FloatArray): IntArray {
-        if (words.isEmpty()) return IntArray(0)
-        var first = 0
-        while (first < samples.size - 1 && abs(samples[first]) < SILENCE_LEVEL) first++
-        var last = samples.size - 1
-        while (last > first && abs(samples[last]) < SILENCE_LEVEL) last--
-
-        val weights = words.map(::spokenWeight)
-        val total = weights.sum()
-        var elapsed = 0f
-        return IntArray(words.size) { index ->
-            elapsed += weights[index]
-            first + ((last - first) * (elapsed / total)).toInt()
-        }
-    }
-
-    private fun spokenWeight(word: String): Float {
-        val letters = word.count(Char::isLetterOrDigit).toFloat().coerceAtLeast(MIN_WORD_WEIGHT)
-        return letters + when (word.lastOrNull()) {
-            ',', ';', ':' -> PAUSE_WEIGHT_COMMA
-            '.', '!', '?' -> PAUSE_WEIGHT_STOP
-            else -> 0f
-        }
-    }
 }

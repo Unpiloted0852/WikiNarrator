@@ -4,7 +4,6 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.media.PlaybackParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,7 +38,7 @@ data class NarrationState(
     val articleTitle: String = "",
     val sectionTitle: String = "",
     val speed: Float = 1f,
-    val voice: NarrationVoiceType = NarrationVoiceType.PHONON
+    val voice: NarrationVoiceType = NarrationVoiceType.OTIS
 )
 
 /** A running sleep timer: a countdown of listening time, or the end of the article being read. */
@@ -59,7 +58,9 @@ data class NarrationCue(val blockId: Int, val wordIndex: Int)
 object NarrationPlayer {
     private const val PREFS_NAME = "narration"
     private const val PREF_VOICE = "voice"
-    private const val AUDIO_QUEUE_SIZE = 4
+    // The voice is only a little faster than speech on many phones, so it's let far ahead to cover slow moments.
+    private const val AUDIO_QUEUE_SIZE = 10
+    private const val HEAD_START_SECONDS = 3
     private const val CUE_POLL_MILLIS = 40L
     private const val WRITE_BLOCK_SAMPLES = 2048
 
@@ -91,7 +92,6 @@ object NarrationPlayer {
     private var engine: NarrationVoice? = null
     private var appContext: Context? = null
     private var script: ArticleScript? = null
-    private var articleHtml = ""
     private var positionChunk = 0
     private var runJob: Job? = null
 
@@ -169,8 +169,7 @@ object NarrationPlayer {
         paused = startPaused
         _state.value = NarrationState(NarrationStatus.PREPARING, articleKey, title, title, _state.value.speed, savedVoice(appContext))
         try {
-            articleHtml = html
-            script = ArticleScriptBuilder.build(title, html, _state.value.voice.respellsLatin)
+            script = ArticleScriptBuilder.build(title, html)
             positionChunk = 0
             chunkMillis.clear()
             val tts = engine ?: createEngine(appContext).also { engine = it }
@@ -348,45 +347,18 @@ object NarrationPlayer {
     /** Switches to the next voice and carries on from the sentence being read. */
     fun cycleVoice() {
         val context = appContext ?: return
-        scope.launch {
-            lifecycleLock.withLock {
-                val voice = _state.value.voice.next()
-                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(PREF_VOICE, voice.name).apply()
-                _state.update { it.copy(voice = voice, status = NarrationStatus.PREPARING) }
-                stopCurrentRun()
-                withEngineReleased()
-                script?.let { previous ->
-                    // The new voice may need the names spelled differently, which can change the sentences.
-                    val rebuilt = ArticleScriptBuilder.build(_state.value.articleTitle, articleHtml, voice.respellsLatin)
-                    positionChunk = matchingPosition(previous, rebuilt, playingChunk)
-                    script = rebuilt
-                    chunkMillis.clear()
-                }
-                if (script != null) {
-                    try {
-                        launchRun(createEngine(context).also { engine = it })
-                    } catch (e: Exception) {
-                        L.e(e)
-                        _state.update { it.copy(status = NarrationStatus.ERROR) }
-                    }
-                }
-            }
+        val voice = _state.value.voice.next()
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(PREF_VOICE, voice.name).apply()
+        _state.update { it.copy(voice = voice) }
+        restartAt {
+            chunkMillis.clear()
+            playingChunk
         }
-    }
-
-    /** The same sentence of the same paragraph in [rebuilt], or the nearest one to it. */
-    private fun matchingPosition(previous: ArticleScript, rebuilt: ArticleScript, position: Int): Int {
-        val chunk = previous.chunks.getOrNull(position) ?: return 0
-        val sentenceInBlock = position - previous.chunks.indexOfFirst { it.blockId == chunk.blockId && it.sectionIndex == chunk.sectionIndex }
-        val blockStart = rebuilt.chunks.indexOfFirst { it.blockId == chunk.blockId && it.sectionIndex == chunk.sectionIndex }
-        if (blockStart < 0) return position.coerceAtMost(rebuilt.chunks.lastIndex)
-        val blockLength = rebuilt.chunks.drop(blockStart).takeWhile { it.blockId == chunk.blockId && it.sectionIndex == chunk.sectionIndex }.size
-        return blockStart + sentenceInBlock.coerceIn(0, blockLength - 1)
     }
 
     private fun savedVoice(context: Context): NarrationVoiceType {
         val saved = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(PREF_VOICE, null)
-        return NarrationVoiceType.entries.find { it.name == saved } ?: NarrationVoiceType.PHONON
+        return NarrationVoiceType.entries.find { it.name == saved } ?: NarrationVoiceType.OTIS
     }
 
     fun stop() {
@@ -447,6 +419,7 @@ object NarrationPlayer {
     private fun launchRun(tts: NarrationVoice) {
         val current = script ?: return
         val speed = _state.value.speed
+        val voice = _state.value.voice
         val firstChunk = positionChunk
         playingChunk = firstChunk
         playingIntoMillis = 0
@@ -456,9 +429,10 @@ object NarrationPlayer {
                 for (index in firstChunk until current.chunks.size) {
                     val chunk = current.chunks[index]
                     val startNanos = System.nanoTime()
-                    val samples = tts.speak(chunk.text, if (tts.appliesSpeed) speed else 1f)
+                    val spoken = tts.speak(chunk.text, voice, current.pronunciations, speed)
+                    val samples = spoken.samples
                     if (BuildConfig.DEBUG) {
-                        val audioSeconds = samples.size.toFloat() / tts.sampleRate
+                        val audioSeconds = samples.size.toFloat() / NarrationVoice.SAMPLE_RATE
                         L.d("Narration chunk $index: ${audioSeconds}s of audio in ${(System.nanoTime() - startNanos) / 1_000_000_000f}s")
                     }
                     ensureActive()
@@ -466,28 +440,29 @@ object NarrationPlayer {
                         L.w("Narration produced no audio for chunk $index")
                         continue
                     }
-                    val frames = samples.size + tts.sampleRate.toLong() * chunk.pauseMillis / 1000
-                    chunkMillis[index] = (frames * 1000 / tts.sampleRate / (if (tts.appliesSpeed) 1f else speed)).toLong()
-                    val wordEnds = WordTiming.estimateWordEnds(chunk.text.split(' '), samples)
-                    queue.send(SpokenChunk(index, samples, chunk.pauseMillis, wordEnds))
+                    val frames = samples.size + NarrationVoice.SAMPLE_RATE.toLong() * chunk.pauseMillis / 1000
+                    chunkMillis[index] = frames * 1000 / NarrationVoice.SAMPLE_RATE
+                    queue.send(SpokenChunk(index, samples, chunk.pauseMillis, spoken.wordEnds))
                 }
                 queue.close()
             }
-            val track = createTrack(tts.sampleRate)
-            if (!tts.appliesSpeed && speed != 1f) {
-                // Stretches time without changing pitch.
-                track.playbackParams = PlaybackParams().setSpeed(speed).setPitch(1f)
-            }
+            val track = createTrack(NarrationVoice.SAMPLE_RATE)
             track.setVolume(volume)
             currentTrack = track
             val queuedClips = ConcurrentLinkedQueue<QueuedClip>()
-            val framesPerMilli = tts.sampleRate / 1000f * (if (tts.appliesSpeed) 1f else speed)
+            val framesPerMilli = NarrationVoice.SAMPLE_RATE / 1000f
             val cuePoller = launch { publishCues(track, queuedClips, framesPerMilli) }
             var framesWritten = 0L
             try {
                 track.play()
                 setPlaybackStatus(NarrationStatus.BUFFERING)
-                for (spoken in queue) {
+                // A title is over before the sentence after it is ready, so a few seconds are gathered first.
+                val headStart = ArrayDeque<SpokenChunk>()
+                while (headStart.sumOf { it.samples.size } < HEAD_START_SECONDS * NarrationVoice.SAMPLE_RATE) {
+                    headStart.add(queue.receiveCatching().getOrNull() ?: break)
+                }
+                while (true) {
+                    val spoken = headStart.removeFirstOrNull() ?: queue.receiveCatching().getOrNull() ?: break
                     positionChunk = spoken.index
                     _state.update {
                         it.copy(sectionTitle = current.sectionTitles.getOrElse(current.chunks[spoken.index].sectionIndex) { "" })
@@ -496,15 +471,15 @@ object NarrationPlayer {
                     val clipEnd = framesWritten + spoken.samples.size
                     queuedClips.add(QueuedClip(framesWritten, clipEnd, spoken.index, current.chunks[spoken.index], spoken.wordEnds))
                     writeToTrack(track, spoken.samples)
-                    val pauseFrames = tts.sampleRate * spoken.pauseMillis / 1000
+                    val pauseFrames = NarrationVoice.SAMPLE_RATE * spoken.pauseMillis / 1000
                     writeToTrack(track, FloatArray(pauseFrames))
                     framesWritten = clipEnd + pauseFrames
-                    if (queue.isEmpty && !queue.isClosedForReceive) {
+                    if (headStart.isEmpty() && queue.isEmpty && !queue.isClosedForReceive) {
                         setPlaybackStatus(NarrationStatus.BUFFERING)
                     }
                 }
                 // Let the track drain what it has buffered before the article is reported finished.
-                delay(track.bufferSizeInFrames * 1000L / tts.sampleRate)
+                delay(track.bufferSizeInFrames * 1000L / NarrationVoice.SAMPLE_RATE)
                 finished()
             } finally {
                 producer.cancel()
@@ -595,13 +570,14 @@ object NarrationPlayer {
 
     private suspend fun createEngine(context: Context): NarrationVoice {
         return withContext(synthesisDispatcher) {
-            removeUnpackedEspeakData(context)
-            NarrationVoice.create(_state.value.voice, context)
+            removeOldVoices(context)
+            NarrationVoice(context)
         }
     }
 
-    /** Earlier builds unpacked eSpeak data here, which this voice doesn't use. */
-    private fun removeUnpackedEspeakData(context: Context) {
+    /** Earlier versions unpacked their voices' files here. */
+    private fun removeOldVoices(context: Context) {
         File(context.filesDir, "narration").deleteRecursively()
+        File(context.noBackupFilesDir, "narration_phonon").deleteRecursively()
     }
 }

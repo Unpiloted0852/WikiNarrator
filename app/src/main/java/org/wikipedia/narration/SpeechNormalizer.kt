@@ -24,12 +24,24 @@ object SpeechNormalizer {
     )
     private val UNITS = mapOf(
         "km/h" to "kilometers per hour", "mph" to "miles per hour", "km²" to "square kilometers", "km2" to "square kilometers",
-        "mi²" to "square miles", "sq mi" to "square miles", "m²" to "square meters", "km" to "kilometers", "cm" to "centimeters",
+        "mi²" to "square miles", "mi2" to "square miles", "sq mi" to "square miles", "m²" to "square meters", "cm²" to "square centimeters",
+        "ft²" to "square feet", "km³" to "cubic kilometers", "m³" to "cubic meters", "cm³" to "cubic centimeters", "km" to "kilometers", "cm" to "centimeters",
         "mm" to "millimeters", "nm" to "nanometers", "mi" to "miles", "ft" to "feet", "kg" to "kilograms", "lb" to "pounds",
         "lbs" to "pounds", "mg" to "milligrams", "°C" to "degrees Celsius", "°F" to "degrees Fahrenheit", "kHz" to "kilohertz",
         "MHz" to "megahertz", "GHz" to "gigahertz", "kW" to "kilowatts", "MW" to "megawatts", "GW" to "gigawatts",
         "m" to "meters", "g" to "grams", "kn" to "knots", "hp" to "horsepower", "in" to "inches"
     )
+    // Units that are clear without a number right before them, as in "3.5 million km²".
+    private val UNITS_ALONE = UNITS.keys.filter { '²' in it || '³' in it } + "km2"
+    private const val MAGNITUDES = "thousand|million|billion|trillion"
+    private val UNITS_AFTER_MAGNITUDE = UNITS.keys - setOf("m", "g", "in", "mi")
+    private val ELEMENTS = ("H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd " +
+        "In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu").split(" ").toSet()
+    private val SINGLE_ELEMENT_FORMULAS = setOf("H2", "N2", "O2", "O3", "F2", "Cl2", "Br2", "I2", "P4", "S8")
+    private val FORMULA = Regex("""(?<![A-Za-z0-9])(?:[A-Z][a-z]?\d{0,2}|\((?:[A-Z][a-z]?\d{0,2})+\)\d{1,2})+(?![A-Za-z0-9])""")
+    private val ION = Regex("""(?<![A-Za-z0-9])([A-Z][a-z]?)([2-4]?)\+(?![A-Za-z0-9+])""")
+    private val FORMULA_PART = Regex("""([A-Z][a-z]?)|(\d+)""")
+    private const val MAX_LONE_COUNT = 9
     private const val MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
     private const val CONVERSION_UNITS = "ft|mi|sq mi|km|km2|km²|m|cm|mm|in|lb|kg|mph|km/h|°F|°C|kn|nmi|acres|ha"
     private val CARDINAL_CONTEXT = "War|Part|Chapter|Apollo|Type|Phase|Vatican|Title|Act|Volume|Book|Class|Mark|Level|Super Bowl|Stage"
@@ -53,6 +65,7 @@ object SpeechNormalizer {
     fun normalize(raw: String): String {
         var s = raw.replace(' ', ' ').replace(' ', ' ').replace('​'.toString(), "")
         s = removeBracketedNotes(s)
+        s = expandFormulas(s)
         s = removeSpokenNoise(s)
         s = expandDates(s)
         s = expandAbbreviations(s)
@@ -67,6 +80,28 @@ object SpeechNormalizer {
     private fun removeBracketedNotes(input: String): String {
         return input.replace(Regex("""\[[^\[\]]{0,60}]"""), "")
     }
+
+    /** Chemical formulas are spelled out: CO2 is "C O two", and Ca2+ is "C A two plus". */
+    private fun expandFormulas(input: String): String {
+        val s = input.map { if (it in '₀'..'₉') '0' + (it - '₀') else it }.joinToString("")
+        return ION.replace(s) { m ->
+            val (symbol, charge) = m.destructured
+            if (symbol !in ELEMENTS || (charge.isEmpty() && symbol.length == 1 && symbol !in "HK")) m.value
+            else listOf(spell(symbol), charge.takeIf(String::isNotEmpty)?.let { numberToWords(it.toLong()) }, "plus").filterNotNull().joinToString(" ")
+        }.replace(FORMULA) { m ->
+            val parts = FORMULA_PART.findAll(m.value).toList()
+            val symbols = parts.map { it.groupValues[1] }.filter(String::isNotEmpty)
+            val counts = parts.map { it.groupValues[2] }.filter(String::isNotEmpty)
+            val isFormula = counts.isNotEmpty() && symbols.all { it in ELEMENTS } && (symbols.size > 1 || m.value in SINGLE_ELEMENT_FORMULAS) &&
+                // Not COP26: a count that large comes with others.
+                (counts.size > 1 || counts.single().toInt() <= MAX_LONE_COUNT)
+            if (!isFormula) m.value else parts.joinToString(" ") { part ->
+                if (part.groupValues[1].isNotEmpty()) spell(part.value) else numberToWords(part.value.toLong())
+            }
+        }
+    }
+
+    private fun spell(symbol: String) = symbol.uppercase().toList().joinToString(" ")
 
     private fun removeSpokenNoise(input: String): String {
         var s = input
@@ -159,12 +194,19 @@ object SpeechNormalizer {
     }
 
     private fun expandUnits(input: String): String {
-        val units = UNITS.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
-        return input.replace(Regex("""(\d)[\s-]?($units)(?![A-Za-z0-9²])""")) { m ->
+        var s = input.replace(Regex("""(\d)[\s-]?(${alternatives(UNITS.keys)})(?![A-Za-z0-9²³])""")) { m ->
+            "${m.groupValues[1]} ${UNITS.getValue(m.groupValues[2])}"
+        }
+        s = s.replace(Regex("""\b($MAGNITUDES) (${alternatives(UNITS_AFTER_MAGNITUDE)})(?![A-Za-z0-9²³])""")) { m ->
+            "${m.groupValues[1]} ${UNITS.getValue(m.groupValues[2])}"
+        }
+        return s.replace(Regex("""(\bper )?(?<![A-Za-z0-9])(${alternatives(UNITS_ALONE)})(?![A-Za-z0-9²³])""")) { m ->
             val unit = UNITS.getValue(m.groupValues[2])
-            "${m.groupValues[1]} $unit"
+            m.groupValues[1] + if (m.groupValues[1].isEmpty()) unit else unit.removeSuffix("s").replace("feet", "foot")
         }
     }
+
+    private fun alternatives(units: Collection<String>) = units.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
 
     private fun expandNumbers(input: String): String {
         // Codes such as O157:H7 and MG1655 are read digit by digit.

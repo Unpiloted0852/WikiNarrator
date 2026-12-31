@@ -14,8 +14,8 @@ read any English article aloud in a natural voice that runs entirely on your pho
   reading with the screen off and alongside other audio. In the car, it plays through Android Auto.
 - **Read like a person would.** Citations, pronunciation keys, infoboxes, tables, captions and
   reference sections are skipped. Dates, numbers, units, abbreviations and Roman numerals are read
-  the way people say them.
-- **On-device voices.** Two neural voices are built in: Phonon (the default) and Supertonic. Switch
+  the way people say them, and so are chemical formulas and the scientific names of species.
+- **On-device voices.** Two neural voices are built in: Otis (the default) and Eleanor. Switch
   between them from the player. Narration needs no internet connection and no account, and the text
   being read never leaves your phone.
 - **Listen offline.** Articles you save to a reading list are downloaded to your phone. Open
@@ -23,6 +23,9 @@ read any English article aloud in a natural voice that runs entirely on your pho
   "Listen to all" reads every downloaded article one after another, with no connection needed.
 - **No reading history.** The articles you read and the searches you make aren't recorded. The "For you" feed,
   the Activity tab, Year in Review and recommended reading lists are gone.
+- **No usage reporting.** The Wikipedia app's usage statistics, error reports and install ID are turned
+  off. The app still contacts Wikipedia to load articles and GitHub to check for updates; narration
+  runs entirely on your phone.
 - **No closed-source Google libraries.** Like the F-Droid edition of the Wikipedia app, WikiNarrator
   is built without Firebase, Google Play services or ML Kit.
 
@@ -32,8 +35,8 @@ Narration is available for English articles.
 
 Download the latest `WikiNarrator-vX.Y.Z.apk` from
 [Releases](https://github.com/Unpiloted0852/WikiNarrator/releases/latest) and open it on your phone.
-WikiNarrator needs Android 7 or later on a 64-bit ARM phone with ARMv8.2 support, which includes
-most phones made since 2019.
+WikiNarrator needs Android 7 or later on a 64-bit ARM phone. The voices ask a lot
+of the processor, so narration works best on a recent phone.
 
 WikiNarrator keeps itself up to date from this repository's releases. About twice a day, on Wi-Fi
 and while nothing is playing, it downloads and installs a new version by itself. Android may ask you
@@ -42,12 +45,10 @@ updates off, or check right away, from **Settings → Updates**.
 
 ## Build from source
 
-You need JDK 17 or later, the Android SDK, the Android NDK, Rust and
-[cargo-ndk](https://github.com/bbqsrc/cargo-ndk).
+You need JDK 17 or later, the Android SDK and Python 3.
 
 ```sh
-scripts/fetch_narration_model.sh      # the two voices and the speech runtime
-scripts/build_phonon_library.sh       # Phonon's native library
+scripts/fetch_narration_model.sh      # the voices and their pronouncing dictionaries
 ./gradlew assembleNarratorRelease
 ```
 
@@ -63,15 +64,13 @@ licenses shown on each article.
 
 It also includes:
 
-- **Phonon 31m** text-to-speech by [Gradium](https://huggingface.co/gradium/phonon-31m-en), built on
-  Kyutai's Pocket TTS, and its [runtime](https://github.com/gradium-ai/xn-ptts):
-  [Apache License 2.0](licenses/phonon-model-Apache-2.0.txt).
-- **Supertonic 2** text-to-speech by [Supertone](https://huggingface.co/Supertone/supertonic-2):
-  the model is licensed under the [BigScience Open RAIL-M License](licenses/supertonic-model-OpenRAIL-M.txt).
-  **Use of the Supertonic voice is subject to the use-based restrictions in paragraph 5 and
-  Attachment A of that license, which apply to everyone who uses it through this app.**
-- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache License 2.0) and
-  [JNA](https://github.com/java-native-access/jna) (Apache License 2.0).
+- **Kitten TTS 2 Mini** text-to-speech by [KittenML](https://huggingface.co/KittenML/kitten-tts-2-mini):
+  [Apache License 2.0](licenses/Apache-2.0.txt).
+- Pronouncing dictionaries and rules from [Misaki](https://github.com/hexgrad/misaki), and the
+  [graphemes_to_phonemes_en_us](https://huggingface.co/PeterReid/graphemes_to_phonemes_en_us) model:
+  [Apache License 2.0](licenses/Apache-2.0.txt).
+- The [CMU Pronouncing Dictionary](https://github.com/cmusphinx/cmudict): [license](licenses/cmudict.txt).
+- [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT License).
 
 ## Trademarks
 

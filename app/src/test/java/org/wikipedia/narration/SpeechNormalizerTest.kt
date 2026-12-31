@@ -76,18 +76,44 @@ class SpeechNormalizerTest {
     }
 
     @Test
-    fun scientificNamesAreRespelledButTitlesAreNot() {
+    fun scientificNamesAreFoundButTitlesAreNot() {
         val html = """<html><body><div id="pcs"><table class="infobox biota"></table><section>
             <p>The <i>Canis lupus</i> and <i>Quercus alba</i> differ. <i>C.&nbsp;lupus</i> is one, in <i>Moby Dick</i> and <i>Mammal Species of the World</i>.</p>
             </section></div></body></html>"""
-        val text = ArticleScriptBuilder.build("Wolf", html).chunks.joinToString(" ") { it.text }
-        assertThat(text, containsString("kay-niss loo-pus"))
-        assertThat(text, containsString("kwer-kus al-buh"))
-        assertThat(text, containsString("C. loo-pus"))
-        assertThat(text, containsString("Moby Dick"))
-        assertThat(text, containsString("Mammal Species of the World"))
-        val written = ArticleScriptBuilder.build("Wolf", html, respellLatin = false).chunks.joinToString(" ") { it.text }
-        assertThat(written, containsString("Canis lupus and Quercus alba"))
+        val script = ArticleScriptBuilder.build("Wolf", html)
+        assertThat(script.pronunciations.latinWords, equalTo(setOf("canis", "lupus", "quercus", "alba")))
+        assertThat(script.chunks.joinToString(" ") { it.text }, containsString("Canis lupus and Quercus alba"))
+    }
+
+    @Test
+    fun printedPronunciationsAreUsedForTheWordsTheyBelongTo() {
+        val html = """<html><body><div id="pcs"><section>
+            <p><b>Augusta Ada King, Countess of Lovelace</b> (<span class="rt-commentedText"><span class="IPA" lang="en-fonipa">/ˈlʌvlɪs/</span></span>), wrote.</p>
+            <p><b>Worcestershire sauce</b> (<span class="IPA" lang="en-fonipa">/ˈwʊstərʃər/</span> WUUST-ər-shər) is made in <b>Lyon</b> (<span class="IPA" lang="fr-Latn-fonipa">[ljɔ̃]</span>).</p>
+            </section></div></body></html>"""
+        val script = ArticleScriptBuilder.build("Ada", html)
+        assertThat(script.pronunciations.given["lovelace"], equalTo("lˈʌvlɪs"))
+        assertThat(script.pronunciations.given["sauce"] == null, equalTo(true))
+        assertThat(script.pronunciations.given["lyon"] == null, equalTo(true))
+        assertThat(script.chunks.joinToString(" ") { it.text }, not(containsString("ʌ")))
+    }
+
+    @Test
+    fun chemicalFormulas() {
+        assertThat(say("It emits CO2 and CH4."), equalTo("It emits C O two and C H four."))
+        assertThat(say("Water is H₂O, not H2SO4 or Ca(OH)2."), equalTo("Water is H two O, not H two S O four or C A O H two."))
+        assertThat(say("Glucose is C6H12O6, and Ca2+ ions carry charge."), equalTo("Glucose is C six H twelve O six, and C A two plus ions carry charge."))
+        assertThat(say("O2 levels fell."), equalTo("O two levels fell."))
+        assertThat(say("The BBC and NATO met in WWII at COP26."), containsString("The BBC and NATO met"))
+    }
+
+    @Test
+    fun areasAndVolumes() {
+        assertThat(say("It covers 3.5 million km² of land."), equalTo("It covers three point five million square kilometers of land."))
+        assertThat(say("About 12 km² or 5 m³."), equalTo("About twelve square kilometers or five cubic meters."))
+        assertThat(say("There are 40 people per km²."), equalTo("There are forty people per square kilometer."))
+        assertThat(say("It has 21/km2 now."), equalTo("It has twenty-one per square kilometer now."))
+        assertThat(say("It is 5 million km away, in 3 million homes."), equalTo("It is five million kilometers away, in three million homes."))
     }
 
     @Test
@@ -97,11 +123,10 @@ class SpeechNormalizerTest {
     }
 
     @Test
-    fun latinRulesProduceSpeakableSpelling() {
-        assertThat(LatinNames.respellWord("Felidae"), equalTo("fel-ih-dee"))
-        assertThat(LatinNames.respellWord("pensylvanica"), containsString("-"))
-        assertThat(LatinNames.respellWord("Rosa"), equalTo("roh-suh"))
-        assertThat(LatinNames.respellWord("Cedrus"), containsString("us"))
+    fun latinIsSaidTheEnglishWay() {
+        val expected = mapOf("canis" to "kˈAnɪs", "laevis" to "lˈivɪs", "amabilis" to "əmˈæbəlɪs", "felidae" to "fˈɛlɪdˌi", "hominidae" to "hOmˈɪnɪdˌi",
+            "passeriformes" to "pˌæsəɹəfˈɔɹmiz", "asteraceae" to "ˌæstəɹˈAsiˌi", "archaeopteryx" to "ˌɑɹkiˈɑptəɹɪks", "magnolia" to "mæɡnˈOliə")
+        assertThat(expected.keys.associateWith(LatinNames::soundsOf), equalTo(expected))
     }
 
     @Test
@@ -112,13 +137,5 @@ class SpeechNormalizerTest {
         assertThat(aligned[0], equalTo(0))
         assertThat(aligned[3], equalTo(2))
         assertThat(aligned[5], equalTo(4))
-    }
-
-    @Test
-    fun wordEndsAreOrderedAndWithinTheClip() {
-        val samples = FloatArray(1000) { if (it in 100..900) 0.5f else 0f }
-        val ends = WordTiming.estimateWordEnds(listOf("one,", "two", "three."), samples)
-        assertThat(ends[0] < ends[1] && ends[1] < ends[2], equalTo(true))
-        assertThat(ends[0] >= 100 && ends[2] <= 900, equalTo(true))
     }
 }

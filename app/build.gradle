@@ -55,6 +55,7 @@ android {
         signingConfig = signingConfigs.debug
 
         buildConfigField "String", "UPDATE_REPO", '""'
+        buildConfigField "boolean", "USAGE_REPORTING", 'true'
         buildConfigField "String", "DEFAULT_RESTBASE_URI_FORMAT", '"%1$s://%2$s/api/rest_v1/"'
         buildConfigField "String", "META_WIKI_BASE_URI", '"https://meta.wikimedia.org"'
         buildConfigField "String", "EVENTGATE_ANALYTICS_EXTERNAL_BASE_URI", '"https://intake-analytics.wikimedia.org"'
@@ -79,6 +80,8 @@ android {
 
     androidResources {
         generateLocaleConfig = true
+        // The narration model is mapped straight from the APK.
+        noCompress 'onnx'
     }
 
     sourceSets {
@@ -143,6 +146,8 @@ android {
             matchingFallbacks = ['prod']
             signingConfig = signingConfigs.narrator.storeFile != null ? signingConfigs.narrator : signingConfigs.debug
             buildConfigField "String", "UPDATE_REPO", '"Unpiloted0852/WikiNarrator"'
+            // WikiNarrator never sends usage events, error reports or an install ID to anyone.
+            buildConfigField "boolean", "USAGE_REPORTING", 'false'
             ndk {
                 // Phones only, since the voices make every extra ABI costly. Emulators: -PnarratorAbi=x86_64
                 abiFilters project.findProperty('narratorAbi') ?: 'arm64-v8a'
@@ -249,8 +254,8 @@ dependencies {
     implementation libs.retrofit
     implementation libs.commons.lang3
     implementation libs.jsoup
-    implementation files('libs/sherpa-onnx-static-link-onnxruntime-2.0.1.aar')
-    implementation 'net.java.dev.jna:jna:5.17.0@aar'
+    // Not 1.30 or later: from there on it includes a component that reports usage to Microsoft.
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.28.0'
     implementation libs.photoview
     implementation libs.balloon
     implementation libs.retrofit2.kotlinx.serialization.converter

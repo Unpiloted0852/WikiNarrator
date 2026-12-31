@@ -2,6 +2,7 @@ package org.wikipedia.dataclient.okhttp
 
 import okhttp3.Interceptor
 import okhttp3.Response
+import org.wikipedia.BuildConfig
 import org.wikipedia.WikipediaApp
 import org.wikipedia.dataclient.RestService
 import java.io.IOException
@@ -13,7 +14,9 @@ internal class CommonHeaderRequestInterceptor : Interceptor {
         val url = chain.request().url.toString()
         val builder = chain.request().newBuilder()
                 .header("User-Agent", app.userAgent)
-                .header("X-WMF-UUID", app.appInstallID)
+        if (BuildConfig.USAGE_REPORTING) {
+            builder.header("X-WMF-UUID", app.appInstallID)
+        }
         if (url.contains(RestService.PAGE_HTML_ENDPOINT)) {
             builder.header("Accept", RestService.ACCEPT_HEADER_MOBILE_HTML)
         } else if (url.contains("maps.wikimedia.org")) {

@@ -13,7 +13,11 @@ data class NarrationChunk(
     val sourceWordIndices: IntArray = IntArray(0)
 )
 
-data class ArticleScript(val chunks: List<NarrationChunk>, val sectionTitles: List<String>)
+data class ArticleScript(
+    val chunks: List<NarrationChunk>,
+    val sectionTitles: List<String>,
+    val pronunciations: PagePronunciations = PagePronunciations()
+)
 
 /**
  * Turns an article's mobile-html into what a person reading it aloud would actually say:
@@ -47,14 +51,11 @@ object ArticleScriptBuilder {
         "general and cited sources", "notes and references", "references and notes", "gallery", "image gallery"
     )
 
-    /** [respellLatin] is for voices that need scientific names spelled out the English way. */
-    fun build(title: String, html: String, respellLatin: Boolean = true): ArticleScript {
-        return build(title, Jsoup.parse(html), respellLatin)
-    }
-
-    private fun build(title: String, doc: Document, respellLatin: Boolean): ArticleScript {
+    fun build(title: String, html: String): ArticleScript {
+        val doc = Jsoup.parse(html)
         doc.select(".mwe-math-element, .texhtml").forEach { it.replaceWith(org.jsoup.nodes.TextNode(mathAsSpeech(it))) }
-        val vocabulary = LatinNames.vocabularyOf(doc, title)
+        val latinWords = LatinNames.latinWordsIn(doc, title)
+        val printed = PagePronunciationReader.read(doc)
         REMOVED.forEach { doc.select(it).remove() }
 
         val chunks = mutableListOf<NarrationChunk>()
@@ -62,8 +63,7 @@ object ArticleScriptBuilder {
         var skippingLevel = Int.MAX_VALUE
 
         sections.add(title)
-        val spokenTitle = if (respellLatin && LatinNames.isScientificName(title, vocabulary)) LatinNames.respellPhrase(title) else title
-        addUtterances(chunks, title, spokenTitle, 0, PAUSE_HEADING, doc.selectFirst("h1")?.blockId() ?: -1)
+        addUtterances(chunks, title, 0, PAUSE_HEADING, doc.selectFirst("h1")?.blockId() ?: -1)
 
         val root = doc.body().selectFirst("#pcs") ?: doc.body()
         root.select(READ_BLOCKS).forEach { element ->
@@ -80,26 +80,17 @@ object ArticleScriptBuilder {
                     if (heading == 2) {
                         sections.add(text)
                     }
-                    addBlock(chunks, element, vocabulary.takeIf { respellLatin }, sections.lastIndex, PAUSE_HEADING)
+                    addUtterances(chunks, element.text(), sections.lastIndex, PAUSE_HEADING, element.blockId())
                 }
             } else if (skippingLevel == Int.MAX_VALUE && element.isReadableBlock() && element.looksLikeProse()) {
-                addBlock(chunks, element, vocabulary.takeIf { respellLatin }, sections.lastIndex, PAUSE_PARAGRAPH)
+                addUtterances(chunks, element.text(), sections.lastIndex, PAUSE_PARAGRAPH, element.blockId())
             }
         }
-        return ArticleScript(chunks, sections)
+        return ArticleScript(chunks, sections, PagePronunciations(printed, latinWords))
     }
 
-    private fun addBlock(chunks: MutableList<NarrationChunk>, block: Element, vocabulary: LatinNames.Vocabulary?, section: Int, endPause: Int) {
-        val pageText = block.text()
-        val spokenText = if (vocabulary == null) pageText else {
-            LatinNames.respellIn(block, vocabulary)
-            LatinNames.TAXONOMIC_RANK.replace(block.text()) { LatinNames.respellWord(it.value) }
-        }
-        addUtterances(chunks, pageText, spokenText, section, endPause, block.blockId())
-    }
-
-    private fun addUtterances(chunks: MutableList<NarrationChunk>, pageText: String, spokenText: String, section: Int, endPause: Int, blockId: Int) {
-        val sentences = SpeechNormalizer.toSentences(spokenText)
+    private fun addUtterances(chunks: MutableList<NarrationChunk>, pageText: String, section: Int, endPause: Int, blockId: Int) {
+        val sentences = SpeechNormalizer.toSentences(pageText)
         val sentenceWords = sentences.map { it.split(WHITESPACE) }
         val sourceIndices = WordTiming.alignToSource(sentenceWords.flatten(), pageText.split(WHITESPACE))
         var consumed = 0

@@ -1,130 +1,146 @@
 package org.wikipedia.narration
 
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
 import android.content.Context
-import android.system.Os
-import com.k2fsa.sherpa.onnx.GenerationConfig
-import com.k2fsa.sherpa.onnx.OfflineTts
-import com.k2fsa.sherpa.onnx.OfflineTtsConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsSupertonicModelConfig
-import org.wikipedia.BuildConfig
-import java.io.File
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.nio.LongBuffer
+import java.nio.channels.FileChannel
+import kotlin.math.roundToInt
 
-/**
- * [respellsLatin]: Supertonic says scientific names better from an English-style respelling, while
- * Phonon pauses at the respelling's hyphens and does better with the names as written.
- */
-enum class NarrationVoiceType(val label: String, val respellsLatin: Boolean) {
-    PHONON("Phonon", false),
-    SUPERTONIC("Supertonic", true);
+enum class NarrationVoiceType(val label: String, val fileName: String) {
+    OTIS("Otis", "otis.bin"),
+    ELEANOR("Eleanor", "eleanor.bin");
 
     fun next() = entries[(ordinal + 1) % entries.size]
 }
 
-/** An on-device voice. Every call has to come from the same thread, since neither engine is thread safe. */
-interface NarrationVoice : AutoCloseable {
-    val sampleRate: Int
+/** A spoken sentence, and the sample at which each of its words ends. */
+class SpokenAudio(val samples: FloatArray, val wordEnds: IntArray)
 
-    /** Whether [speak] applies the speed itself; if not, playback is time-stretched instead. */
-    val appliesSpeed: Boolean
-
-    fun speak(text: String, speed: Float): FloatArray
-
-    companion object {
-        private const val WARM_UP_SENTENCE = "This sentence by Ada Milbanke is never played, and is about as long as a typical sentence in an article."
-        internal val synthesisThreads get() = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-
-        fun create(type: NarrationVoiceType, context: Context): NarrationVoice {
-            val voice = when (type) {
-                NarrationVoiceType.PHONON -> PhononVoice(context)
-                NarrationVoiceType.SUPERTONIC -> SupertonicVoice(context)
-            }
-            // The first full-length sentence is by far the slowest, so that cost is paid here rather than mid-article.
-            voice.speak(WARM_UP_SENTENCE, 1f)
-            return voice
-        }
-    }
-}
-
-private class SupertonicVoice(context: Context) : NarrationVoice {
-    private val tts = OfflineTts(context.assets, OfflineTtsConfig(
-        model = OfflineTtsModelConfig(
-            supertonic = OfflineTtsSupertonicModelConfig(
-                durationPredictor = "$ASSET_DIR/duration_predictor.int8.onnx",
-                textEncoder = "$ASSET_DIR/text_encoder.int8.onnx",
-                vectorEstimator = "$ASSET_DIR/vector_estimator.int8.onnx",
-                vocoder = "$ASSET_DIR/vocoder.int8.onnx",
-                ttsJson = "$ASSET_DIR/tts.json",
-                unicodeIndexer = "$ASSET_DIR/unicode_indexer.bin",
-                voiceStyle = "$ASSET_DIR/voice.bin"
-            ),
-            numThreads = NarrationVoice.synthesisThreads,
-            provider = "cpu"
-        )
-    ))
-
-    override val sampleRate = tts.sampleRate()
-    override val appliesSpeed = true
-
-    override fun speak(text: String, speed: Float): FloatArray {
-        return tts.generateWithConfig(text, GenerationConfig(
-            speed = speed * BASE_SPEAKING_RATE,
-            sid = SPEAKER_ID,
-            numSteps = SYNTHESIS_STEPS,
-            extra = mapOf("lang" to "en")
-        )).samples
-    }
-
-    override fun close() = tts.release()
-
-    private companion object {
-        const val ASSET_DIR = "narration"
-        const val SPEAKER_ID = 5
-        const val SYNTHESIS_STEPS = 5
-        const val BASE_SPEAKING_RATE = 1.05f
-    }
-}
-
-private class PhononVoice(context: Context) : NarrationVoice {
-    private val tts: PhononTTS
+/**
+ * Kitten TTS 2 Mini, which speaks as any of the [NarrationVoiceType]s. The model reads sounds rather
+ * than spelling, so text goes through [Phonemizer] first. Every call has to come from the same thread.
+ */
+class NarrationVoice(private val context: Context) : AutoCloseable {
+    private val environment = OrtEnvironment.getEnvironment()
+    private val session: OrtSession
+    private val phonemizer: Phonemizer
+    private val vocabulary: Map<Char, Long>
+    private val styles = mutableMapOf<NarrationVoiceType, FloatBuffer>()
 
     init {
-        // Rayon sizes its thread pool once, from this variable, on the first load in the process.
-        Os.setenv("RAYON_NUM_THREADS", NarrationVoice.synthesisThreads.toString(), true)
-        tts = PhononTTS(unpackModel(context).absolutePath, "en")
-    }
-
-    override val sampleRate = SAMPLE_RATE
-    override val appliesSpeed = false
-
-    override fun speak(text: String, speed: Float): FloatArray {
-        val pieces = mutableListOf<FloatArray>()
-        tts.speak(text) { pieces.add(it); true }
-        val audio = FloatArray(pieces.sumOf { it.size })
-        var offset = 0
-        pieces.forEach { it.copyInto(audio, offset); offset += it.size }
-        return audio
-    }
-
-    override fun close() = tts.close()
-
-    private companion object {
-        const val ASSET_DIR = "narration_phonon"
-        const val SAMPLE_RATE = 24000
-
-        /** The library loads its model from a folder on disk, not from inside the APK. */
-        fun unpackModel(context: Context): File {
-            val target = File(context.noBackupFilesDir, ASSET_DIR)
-            val marker = File(target, ".unpacked-${BuildConfig.VERSION_CODE}")
-            if (!marker.exists()) {
-                target.deleteRecursively()
-                target.mkdirs()
-                context.assets.list(ASSET_DIR).orEmpty().forEach { name ->
-                    context.assets.open("$ASSET_DIR/$name").use { input -> File(target, name).outputStream().use { input.copyTo(it) } }
-                }
-                marker.createNewFile()
-            }
-            return target
+        val symbols = JSONObject(String(asset("vocab.json"), Charsets.UTF_8))
+        vocabulary = symbols.keys().asSequence().associate { it[0] to symbols.getLong(it) }
+        val spelling = JSONObject(String(asset("g2p_config.json"), Charsets.UTF_8))
+        val guesser = SpellingGuesser(asset("g2p.safetensors"), spelling.getString("grapheme_chars"), spelling.getString("phoneme_chars"))
+        phonemizer = Phonemizer(PronunciationLexicon(asset("lexicon.tsv")), guesser)
+        val options = OrtSession.SessionOptions().apply {
+            setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
         }
+        // The model is stored uncompressed in the APK, so it can be mapped instead of copied out first.
+        session = context.assets.openFd("$ASSET_DIR/model.onnx").use { file ->
+            file.createInputStream().use { stream ->
+                environment.createSession(stream.channel.map(FileChannel.MapMode.READ_ONLY, file.startOffset, file.length), options)
+            }
+        }
+    }
+
+    fun speak(text: String, type: NarrationVoiceType, page: PagePronunciations, speed: Float): SpokenAudio {
+        val words = text.split(' ')
+        val sounds = phonemizer.phonemize(words, page).toMutableList()
+        // Headings have no stop of their own, and the voice needs one to end on a falling tone.
+        if (sounds.last().lastOrNull()?.let { it in ".!?" } != true) sounds[sounds.lastIndex] = sounds.last().trimEnd(',', ';', ':') + "."
+        val wordEnds = IntArray(words.size)
+        val pieces = mutableListOf<FloatArray>()
+        var length = 0
+        var first = 0
+        while (first < words.size) {
+            var last = first
+            var tokens = sounds[first].length
+            while (last + 1 < words.size && tokens + 1 + sounds[last + 1].length <= MAX_SOUNDS) tokens += 1 + sounds[++last].length
+            val spoken = speakPiece(sounds.subList(first, last + 1), type, speed)
+            spoken.wordEnds.forEachIndexed { i, end -> wordEnds[first + i] = length + end }
+            pieces.add(spoken.samples)
+            length += spoken.samples.size
+            first = last + 1
+        }
+        val samples = FloatArray(length)
+        var offset = 0
+        pieces.forEach { it.copyInto(samples, offset); offset += it.size }
+        return SpokenAudio(samples, wordEnds)
+    }
+
+    private fun speakPiece(sounds: List<String>, type: NarrationVoiceType, speed: Float): SpokenAudio {
+        val ids = mutableListOf(EDGE_TOKEN)
+        val lastTokenOfWord = IntArray(sounds.size)
+        sounds.forEachIndexed { i, word ->
+            if (i > 0) ids.add(vocabulary.getValue(' '))
+            word.forEach { sound -> vocabulary[sound]?.let(ids::add) }
+            lastTokenOfWord[i] = ids.lastIndex
+        }
+        ids.add(END_TOKEN)
+        ids.add(EDGE_TOKEN)
+
+        // Each voice holds a style for every length of input.
+        val styles = styles.getOrPut(type) { ByteBuffer.wrap(asset(type.fileName)).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer() }
+        val row = (ids.size - 1).coerceAtMost(styles.capacity() / STYLE_SIZE - 1)
+        val style = FloatArray(STYLE_SIZE) { styles.get(row * STYLE_SIZE + it) }
+
+        val idTensor = OnnxTensor.createTensor(environment, LongBuffer.wrap(ids.toLongArray()), longArrayOf(1, ids.size.toLong()))
+        val styleTensor = OnnxTensor.createTensor(environment, FloatBuffer.wrap(style), longArrayOf(1, STYLE_SIZE.toLong()))
+        val speedTensor = OnnxTensor.createTensor(environment, FloatBuffer.wrap(floatArrayOf(speed)), longArrayOf(1))
+        val (waveform, durations) = idTensor.use {
+            styleTensor.use {
+                speedTensor.use {
+                    session.run(mapOf("input_ids" to idTensor, "style" to styleTensor, "speed" to speedTensor)).use { result ->
+                        result.get("waveform").get().value as FloatArray to result.get("durations").get().value as LongArray
+                    }
+                }
+            }
+        }
+        return trim(waveform, durations, lastTokenOfWord)
+    }
+
+    /** Cuts the silence around a clip, since the script adds its own pauses, and finds where its words end. */
+    private fun trim(waveform: FloatArray, durations: LongArray, lastTokenOfWord: IntArray): SpokenAudio {
+        val samplesPerFrame = (waveform.size / durations.sum().coerceAtLeast(1).toFloat()).roundToInt().coerceAtLeast(1)
+        val lead = (durations.first() - 1).coerceAtLeast(0).toInt() * samplesPerFrame
+        val trail = (durations.last() - 1).coerceAtLeast(0).toInt() * samplesPerFrame
+        val samples = if (lead + trail + samplesPerFrame < waveform.size) waveform.copyOfRange(lead, waveform.size - trail) else waveform
+        val start = if (samples === waveform) 0 else lead
+        for (i in samples.indices) samples[i] = samples[i].coerceIn(-1f, 1f)
+        // Short fades, so that a cut can't click.
+        val fade = minOf(FADE_SAMPLES, samples.size / 8)
+        for (i in 0 until fade) {
+            samples[i] *= i / fade.toFloat()
+            samples[samples.lastIndex - i] *= i / fade.toFloat()
+        }
+        val tokenEnds = IntArray(durations.size)
+        var frames = 0L
+        durations.forEachIndexed { i, duration ->
+            frames += duration
+            tokenEnds[i] = (frames * samplesPerFrame - start).toInt().coerceIn(0, samples.size)
+        }
+        return SpokenAudio(samples, IntArray(lastTokenOfWord.size) { tokenEnds[lastTokenOfWord[it]] })
+    }
+
+    private fun asset(name: String) = context.assets.open("$ASSET_DIR/$name").use { it.readBytes() }
+
+    override fun close() = session.close()
+
+    companion object {
+        const val SAMPLE_RATE = 24000
+        private const val ASSET_DIR = "narration_kitten"
+        private const val STYLE_SIZE = 256
+        private const val EDGE_TOKEN = 0L
+        private const val END_TOKEN = 10L
+        private const val FADE_SAMPLES = 120
+        // The length the voice was trained up to.
+        private const val MAX_SOUNDS = 350
     }
 }

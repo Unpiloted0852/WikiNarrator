@@ -76,6 +76,7 @@ object TestKitchenAdapter : ClientDataCallback, EventSender {
     }
 
     override suspend fun sendEvents(destinationEventService: DestinationEventService, events: List<Event>) {
+        if (!BuildConfig.USAGE_REPORTING) return
         val response = if (ReleaseUtil.isDevRelease) ServiceFactory.getAnalyticsRest(destinationEventService).postEventsTk(events) else
             ServiceFactory.getAnalyticsRest(destinationEventService).postEventsHastyTk(events)
         L.d("${events.size} events sent successfully (${response.code()})")

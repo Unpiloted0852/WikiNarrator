@@ -78,6 +78,7 @@ object EventPlatformClient {
      * @param event event
      */
     fun submit(event: Event) {
+        if (!BuildConfig.USAGE_REPORTING) return
         if (STREAM_CONFIGS.isEmpty()) {
             // We haven't gotten stream configs yet, so queue up the event in our initial queue.
             synchronized(INITIAL_QUEUE) {
@@ -115,6 +116,7 @@ object EventPlatformClient {
     }
 
     suspend fun refreshStreamConfigs() {
+        if (!BuildConfig.USAGE_REPORTING) return
         STREAM_CONFIGS.clear()
         STREAM_CONFIGS.putAll(ServiceFactory.get(WikiSite(BuildConfig.META_WIKI_BASE_URI)).getStreamConfigs().streamConfigs)
         // Ensure that serialization of configs is done off the main thread
@@ -125,6 +127,7 @@ object EventPlatformClient {
     }
 
     fun setUpStreamConfigs() {
+        if (!BuildConfig.USAGE_REPORTING) return
         MainScope().launch(CoroutineExceptionHandler { _, t ->
             L.e(t)
         }) {
@@ -200,6 +203,7 @@ object EventPlatformClient {
          * can contain events of different streams
          */
         private fun send(eventsByStream: Map<String, List<Event>>) {
+            if (!BuildConfig.USAGE_REPORTING) return
             eventsByStream.forEach { (stream, events) ->
                 getStreamConfig(stream)?.let {
                     sendEventsForStream(it.destinationEventService, events)
